@@ -61,7 +61,7 @@ export async function dashboardV1Routes(app: FastifyInstance): Promise<void> {
 
   app.get('/recent-transactions', {
     schema: {
-      description: 'Get the ten latest non-deleted ledger transactions in deterministic order',
+      description: 'Get up to ten latest non-deleted ledger transactions; INCOME/EXPENSE rows without an account are omitted because their currency cannot be resolved',
       tags: ['Dashboard'],
       security: [{ bearerAuth: [] }],
       querystring: {

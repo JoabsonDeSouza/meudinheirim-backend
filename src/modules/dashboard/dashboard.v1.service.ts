@@ -75,6 +75,12 @@ export async function getDashboardRecentTransactionsV1(
       householdId,
       deletedAt: null,
       type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.TRANSFER] },
+      // INCOME/EXPENSE rows without an account cannot be projected with a currency.
+      // Keep transfers eligible because their currency comes from fromAccount/toAccount.
+      OR: [
+        { type: TransactionType.TRANSFER },
+        { accountId: { not: null } },
+      ],
     },
     include: {
       account: { select: { currency: true } },

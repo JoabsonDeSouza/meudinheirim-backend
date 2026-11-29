@@ -191,4 +191,64 @@ describe('V1 dashboard', () => {
       expect.objectContaining({ installmentId, installmentNumber: 2 }),
     ]));
   });
+
+  it('keeps ten recent projectable items when a newer income or expense has no account', async () => {
+    await insertTransaction({
+      id: uuidAt('70000000', 1),
+      accountId: null,
+      amount: '50.00',
+      categoryName: null,
+      clientMutationId: uuidAt('80000000', 1),
+      occurredAt: new Date('2026-12-31T12:00:00.000Z'),
+      type: 'EXPENSE',
+    });
+
+    const projectableIds: string[] = [];
+    for (let index = 0; index < 10; index += 1) {
+      const id = uuidAt('71000000', index + 1);
+      projectableIds.push(id);
+      await insertTransaction({
+        id,
+        accountId: brlAccountId,
+        amount: '10.00',
+        categoryName: 'FOOD',
+        clientMutationId: uuidAt('81000000', index + 1),
+        occurredAt: new Date(Date.UTC(2026, 11, 30, 0, 0, index)),
+        type: 'EXPENSE',
+      });
+    }
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/v1/dashboard/recent-transactions?householdId=${householdId}`,
+      headers: { authorization: 'Bearer dashboard-v1-user' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const items = response.json().items as Array<{ id: string; accountId: string | null }>;
+    expect(items).toHaveLength(10);
+    expect(items.map((item) => item.id)).toEqual([...projectableIds].reverse());
+    expect(items.every((item) => item.accountId !== null)).toBe(true);
+  });
+
+  it('still reports a malformed recent transfer instead of hiding a real projection failure', async () => {
+    await insertTransaction({
+      id: uuidAt('72000000', 1),
+      accountId: null,
+      amount: '10.00',
+      categoryName: null,
+      clientMutationId: uuidAt('82000000', 1),
+      occurredAt: new Date('2026-12-31T12:00:00.000Z'),
+      type: 'TRANSFER',
+    });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/v1/dashboard/recent-transactions?householdId=${householdId}`,
+      headers: { authorization: 'Bearer dashboard-v1-user' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.message).toBe('Dashboard transaction is missing account currency');
+  });
 });
