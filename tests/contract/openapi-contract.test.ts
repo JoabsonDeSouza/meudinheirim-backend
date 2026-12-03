@@ -105,6 +105,19 @@ describe('versioned OpenAPI contract', () => {
     expect(installmentsSchema?.properties?.items?.items?.properties?.totalInstallments?.maximum).toBe(24);
   });
 
+  it('documents CURRENT/PREVIOUS invoice cycle choices for card transactions and installment plans', () => {
+    const document = app.swagger() as OpenApiDocument;
+    const transaction = document.paths['/v1/transactions/']?.post as OpenApiOperation | undefined;
+    const transactionSchema = transaction?.requestBody?.content?.['application/json']?.schema;
+    expect(transactionSchema?.properties?.invoiceCycle?.enum).toEqual(['CURRENT', 'PREVIOUS']);
+    expect(transaction?.responses?.['400']).toBeDefined();
+
+    const plan = document.paths['/v1/transactions/plans']?.post as OpenApiOperation | undefined;
+    const planSchema = plan?.requestBody?.content?.['application/json']?.schema;
+    expect(planSchema?.properties?.invoiceCycle?.enum).toEqual(['CURRENT', 'PREVIOUS']);
+    expect(plan?.responses?.['400']).toBeDefined();
+  });
+
   it('documents public auth configuration and health/readiness routes', () => {
     const document = app.swagger() as OpenApiDocument;
     expect(document.paths['/v1/auth/config']?.get).toBeDefined();

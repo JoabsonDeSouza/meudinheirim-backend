@@ -20,6 +20,8 @@ export const transactionAmountV1Schema = moneyDtoSchema.refine(
 );
 
 export const billingPeriodStartSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'billingPeriodStart must be YYYY-MM-DD');
+export const invoiceCycleV1Schema = z.enum(['CURRENT', 'PREVIOUS']);
+export type InvoiceCycleV1 = z.infer<typeof invoiceCycleV1Schema>;
 
 export const createTransactionV1Schema = z.object({
   householdId: z.string().uuid().optional(),
@@ -32,10 +34,16 @@ export const createTransactionV1Schema = z.object({
   timeZone: timeZoneSchema,
   note: z.string().max(1000).optional(),
   paid: z.boolean().default(true),
+  invoiceCycle: invoiceCycleV1Schema.optional(),
   invoiceId: z.string().uuid().nullable().optional(),
   billingPeriodStart: billingPeriodStartSchema.optional(),
-}).strict().refine((value) => !(value.invoiceId && value.billingPeriodStart), {
-  message: 'Send either invoiceId or billingPeriodStart, not both',
+}).strict().superRefine((value, ctx) => {
+  if (value.invoiceId && value.billingPeriodStart) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['billingPeriodStart'], message: 'Send either invoiceId or billingPeriodStart, not both' });
+  }
+  if (value.invoiceCycle !== undefined && ((value.invoiceId !== undefined && value.invoiceId !== null) || value.billingPeriodStart !== undefined)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['invoiceCycle'], message: 'invoiceCycle cannot be combined with invoiceId or billingPeriodStart' });
+  }
 });
 
 export type CreateTransactionV1Input = z.infer<typeof createTransactionV1Schema>;

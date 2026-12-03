@@ -51,7 +51,8 @@ function localCivilDay(isoInstant: string, timeZone: string): Date {
   return new Date(`${civilDateStringAtInstant(isoInstant, timeZone)}T00:00:00.000Z`);
 }
 
-function invoiceSelectionFrom(input: { invoiceId?: string | null; billingPeriodStart?: string }): InvoiceSelection | null {
+function invoiceSelectionFrom(input: { invoiceCycle?: 'CURRENT' | 'PREVIOUS'; invoiceId?: string | null; billingPeriodStart?: string }): InvoiceSelection | null {
+  if (input.invoiceCycle !== undefined) return { invoiceCycle: input.invoiceCycle };
   if (input.invoiceId) return { invoiceId: input.invoiceId };
   if (input.billingPeriodStart !== undefined) return { billingPeriodStart: input.billingPeriodStart };
   return null;

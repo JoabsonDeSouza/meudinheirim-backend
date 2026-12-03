@@ -20,6 +20,7 @@ function transactionInput(
   input: CreateTransactionPlanV1Input,
   amountMinorUnits: number,
   occurredAt: string,
+  invoiceCycle?: CreateTransactionPlanV1Input['invoiceCycle'],
 ): CreateTransactionV1Input {
   return {
     clientMutationId: input.clientMutationId,
@@ -31,6 +32,7 @@ function transactionInput(
     timeZone: input.timeZone,
     note: input.note,
     paid: input.paid,
+    ...(invoiceCycle === undefined ? {} : { invoiceCycle }),
   };
 }
 
@@ -77,7 +79,7 @@ export async function createTransactionPlanV1(
 
       for (const [index, date] of dates.entries()) {
         const occurredAt = index === 0 ? input.occurredAt : instantAtCivilDateLike(date, firstOccurredAt, input.timeZone).toISOString();
-        const transaction = await createTransactionV1WithTx(tx, transactionInput(input, amounts[index], occurredAt), householdId, undefined, {
+        const transaction = await createTransactionV1WithTx(tx, transactionInput(input, amounts[index], occurredAt, index === 0 ? input.invoiceCycle : undefined), householdId, undefined, {
           installmentId,
           installmentNumber: index + 1,
           totalInstallments: dates.length,

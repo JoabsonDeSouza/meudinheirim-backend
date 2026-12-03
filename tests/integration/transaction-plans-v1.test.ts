@@ -172,6 +172,45 @@ describe('V1 transaction plans', () => {
     expect(listedInstallments).toHaveLength(4);
   });
 
+  it('applies PREVIOUS only to the first installment; later installments follow their own dates', async () => {
+    const accountId = await createPlanTestCard('Previous cycle installment card');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/transactions/plans',
+      headers: { authorization: 'Bearer transaction-plan-owner' },
+      payload: payload('c3456789-abcd-4ef0-8123-456789abcdef', {
+        accountId,
+        occurredAt: '2026-01-31T15:00:00.000Z',
+        timeZone: 'America/Sao_Paulo',
+        invoiceCycle: 'PREVIOUS',
+        totalAmount: { minorUnits: 2000, currency: 'BRL' },
+        plan: { type: 'INSTALLMENTS', count: 2 },
+      }),
+    });
+    expect(response.statusCode, JSON.stringify(response.json())).toBe(201);
+    const body = response.json() as { items: Array<{ id: string; invoiceId: string }> };
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    const invoices = await prisma.creditCardInvoice.findMany({
+      where: { id: { in: body.items.map((item) => item.invoiceId) } },
+      orderBy: { periodStart: 'asc' },
+    });
+    expect(invoices.map((invoice) => invoice.periodStart.toISOString().slice(0, 10))).toEqual(['2025-12-10', '2026-02-10']);
+  });
+
+  it('rejects cycle selection for recurring plans', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/transactions/plans',
+      headers: { authorization: 'Bearer transaction-plan-owner' },
+      payload: payload('c456789a-bcd0-4ef1-8234-56789abcdef0', {
+        accountId: bankAccountId,
+        invoiceCycle: 'PREVIOUS',
+        plan: { type: 'RECURRING_MONTHLY' },
+      }),
+    });
+    expect(response.statusCode).toBe(400);
+  });
+
   it('replays concurrent duplicate requests without creating duplicate transactions', async () => {
     const request = payload('b1234567-89ab-4cde-8f01-23456789abcd', {
       accountId: await createPlanTestCard('Concurrent plan card'),

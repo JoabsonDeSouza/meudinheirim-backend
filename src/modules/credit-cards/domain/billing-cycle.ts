@@ -110,6 +110,24 @@ export function calculateBillingCycle(
   };
 }
 
+/** Returns the cycle immediately before the one containing `occurredAt`. */
+export function previousBillingCycle(
+  occurredAt: string,
+  closingDay: number | null,
+  dueDay: number | null,
+  timeZone: string,
+): BillingCycle {
+  const current = calculateBillingCycle(occurredAt, closingDay, dueDay, timeZone);
+  const [year, month] = current.periodStart.split('-').map(Number);
+  const previous = previousMonth(year!, month!);
+  const start = closingDay === null
+    ? formatDate({ year: previous.year, month: previous.month, day: 1 })
+    : formatDate(monthBoundary(previous.year, previous.month, closingDay));
+  const cycle = billingCycleStartingOn(start, closingDay, dueDay);
+  if (cycle === null) throw new RangeError('Previous billing cycle could not be resolved');
+  return cycle;
+}
+
 export function invoicePeriodForLegacyMonth(
   year: number,
   monthIndex: number,
