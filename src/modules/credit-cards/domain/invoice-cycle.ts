@@ -1,7 +1,7 @@
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { InvoiceStatus } from '../../../generated/prisma/enums.js';
 import { BadRequestError, InvoicePaidError, NotFoundError } from '../../../shared/errors/index.js';
-import { billingCycleWindow, calculateBillingCycle, civilDateStringAtInstant } from './billing-cycle.js';
+import { billingCycleWindow, calculateBillingCycle, civilDateStringAtInstant, previousBillingCycle } from './billing-cycle.js';
 
 export interface InvoiceCycleTransaction {
   readonly householdId: string;
@@ -99,8 +99,8 @@ export async function getOrCreateInvoiceForTransaction(
 /** Future cycles (after the current one) that a manual selection may create. */
 export const SELECTABLE_FOLLOWING_CYCLES = 3;
 
-/** Manual invoice choice: an existing invoice id, or the start of a not-yet-created cycle. */
-export type InvoiceSelection = { readonly invoiceId: string } | { readonly billingPeriodStart: string };
+/** Invoice target: a legacy explicit selector, or a cycle derived from occurredAt. */
+export type InvoiceSelection = { readonly invoiceId: string } | { readonly billingPeriodStart: string } | { readonly invoiceCycle: 'CURRENT' | 'PREVIOUS' };
 
 /** Serializes the invoice the charge will use before the card account row is locked (invoice → account order). */
 export async function lockInvoiceForSelection(
@@ -114,27 +114,46 @@ export async function lockInvoiceForSelection(
     readonly selection: InvoiceSelection | null;
   },
 ): Promise<string | null> {
-  if (input.selection !== null && 'billingPeriodStart' in input.selection) {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`invoice-period:${input.cardAccountId}:${input.selection.billingPeriodStart}`}))`;
+  if (input.selection !== null && 'invoiceId' in input.selection) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`invoice-lifecycle:${input.selection.invoiceId}`}))`;
+    return input.selection.invoiceId;
   }
-  const invoiceId = input.selection !== null && 'invoiceId' in input.selection
-    ? input.selection.invoiceId
-    : await findAutomaticInvoiceId(tx, input);
+  const cycle = input.selection !== null && 'billingPeriodStart' in input.selection
+    ? null
+    : input.selection !== null && 'invoiceCycle' in input.selection
+      ? selectedInvoiceCycle(input, input.selection.invoiceCycle)
+      : calculateBillingCycle(input.occurredAt.toISOString(), input.closingDay, input.dueDay, input.timeZone);
+  const periodStart = input.selection !== null && 'billingPeriodStart' in input.selection
+    ? input.selection.billingPeriodStart
+    : cycle?.periodStart ?? null;
+  if (periodStart !== null) {
+    if (input.selection !== null && ('billingPeriodStart' in input.selection || 'invoiceCycle' in input.selection)) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`invoice-period:${input.cardAccountId}:${periodStart}`}))`;
+    }
+  }
+  const invoiceId = periodStart === null
+    ? null
+    : await findInvoiceIdForPeriod(tx, input.cardAccountId, periodStart);
   if (invoiceId === null) return null;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`invoice-lifecycle:${invoiceId}`}))`;
   return invoiceId;
 }
 
-async function findAutomaticInvoiceId(
-  tx: Prisma.TransactionClient,
-  input: { readonly cardAccountId: string; readonly closingDay: number | null; readonly dueDay: number | null; readonly occurredAt: Date; readonly timeZone: string },
-): Promise<string | null> {
-  const cycle = calculateBillingCycle(input.occurredAt.toISOString(), input.closingDay, input.dueDay, input.timeZone);
-  const found = await tx.creditCardInvoice.findUnique({
-    where: { cardAccountId_periodStart: { cardAccountId: input.cardAccountId, periodStart: new Date(`${cycle.periodStart}T00:00:00.000Z`) } },
+function selectedInvoiceCycle(
+  input: { readonly closingDay: number | null; readonly dueDay: number | null; readonly occurredAt: Date; readonly timeZone: string },
+  selection: 'CURRENT' | 'PREVIOUS',
+): ReturnType<typeof calculateBillingCycle> {
+  return selection === 'CURRENT'
+    ? calculateBillingCycle(input.occurredAt.toISOString(), input.closingDay, input.dueDay, input.timeZone)
+    : previousBillingCycle(input.occurredAt.toISOString(), input.closingDay, input.dueDay, input.timeZone);
+}
+
+async function findInvoiceIdForPeriod(tx: Prisma.TransactionClient, cardAccountId: string, periodStart: string): Promise<string | null> {
+  const invoice = await tx.creditCardInvoice.findUnique({
+    where: { cardAccountId_periodStart: { cardAccountId, periodStart: new Date(`${periodStart}T00:00:00.000Z`) } },
     select: { id: true },
   });
-  return found?.id ?? null;
+  return invoice?.id ?? null;
 }
 
 /**
@@ -147,8 +166,39 @@ export async function resolveInvoiceForCharge(
   input: InvoiceCycleTransaction & { readonly householdId: string },
   selection: InvoiceSelection | null,
 ): Promise<string> {
-  if (selection === null) return getOrCreateInvoiceForTransaction(tx, input);
+  if (selection === null || ('invoiceCycle' in selection && selection.invoiceCycle === 'CURRENT')) {
+    return getOrCreateInvoiceForTransaction(tx, input);
+  }
   const amountChange = signedInvoiceAmount(input.amount, input.transactionType);
+
+  if (selection !== null && 'invoiceCycle' in selection) {
+    const cycle = selectedInvoiceCycle(input, selection.invoiceCycle);
+    const periodStart = new Date(`${cycle.periodStart}T00:00:00.000Z`);
+    const existing = await tx.creditCardInvoice.findUnique({
+      where: { cardAccountId_periodStart: { cardAccountId: input.cardAccountId, periodStart } },
+      select: { id: true, status: true, currency: true },
+    });
+    if (existing?.status === InvoiceStatus.PAID) throw new InvoicePaidError('A paid invoice cannot accept new transactions');
+    if (existing && existing.currency !== input.currency) throw new BadRequestError('Transaction currency must match the invoice currency');
+    if (existing) {
+      await adjustInvoiceTotal(tx, existing.id, amountChange);
+      return existing.id;
+    }
+    const created = await tx.creditCardInvoice.create({
+      data: {
+        householdId: input.householdId,
+        cardAccountId: input.cardAccountId,
+        periodStart,
+        periodEnd: new Date(`${cycle.periodEnd}T00:00:00.000Z`),
+        dueDate: new Date(`${cycle.dueDate}T00:00:00.000Z`),
+        status: InvoiceStatus.OPEN,
+        currency: input.currency,
+        totalAmount: amountChange,
+      },
+      select: { id: true },
+    });
+    return created.id;
+  }
 
   if ('invoiceId' in selection) {
     const invoice = await tx.creditCardInvoice.findFirst({

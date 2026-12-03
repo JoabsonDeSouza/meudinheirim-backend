@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { calculateBillingCycle } from '../../src/modules/credit-cards/domain/billing-cycle.js';
+import { calculateBillingCycle, previousBillingCycle } from '../../src/modules/credit-cards/domain/billing-cycle.js';
 
 describe('billing cycle boundaries', () => {
   it('uses the prior closing date as inclusive start and current close as exclusive end', () => {
@@ -34,6 +34,21 @@ describe('billing cycle boundaries', () => {
     expect(calendarMonth.periodStart).toBe('2025-10-01');
     expect(calendarMonth.periodEnd).toBe('2025-11-01');
     expect(calendarMonth.dueDate).toBe('2025-11-05');
+  });
+
+  it('returns the immediately previous cycle using the same clamped close boundary', () => {
+    expect(previousBillingCycle('2026-11-29T15:00:00.000Z', 29, 5, 'America/Sao_Paulo')).toEqual({
+      periodStart: '2026-10-29', periodEnd: '2026-11-29', dueDate: '2026-12-05',
+    });
+    expect(previousBillingCycle('2027-02-28T12:00:00.000Z', 31, 5, 'UTC')).toEqual({
+      periodStart: '2027-01-31', periodEnd: '2027-02-28', dueDate: '2027-03-05',
+    });
+  });
+
+  it('returns the previous calendar month when the card has no closing day', () => {
+    expect(previousBillingCycle('2025-03-01T00:30:00.000Z', null, 5, 'America/Sao_Paulo')).toEqual({
+      periodStart: '2025-01-01', periodEnd: '2025-02-01', dueDate: '2025-02-05',
+    });
   });
 
   it('rejects invalid IANA time zones', () => {

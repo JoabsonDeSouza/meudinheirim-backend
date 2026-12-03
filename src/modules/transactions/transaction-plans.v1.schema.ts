@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { moneyDtoSchema } from '../../shared/money/index.js';
-import { transactionV1DtoSchema } from './transactions.v1.schema.js';
+import { invoiceCycleV1Schema, transactionV1DtoSchema } from './transactions.v1.schema.js';
 import { recurringManagedV1DtoSchema } from '../recurring-transactions/recurring.v1.schema.js';
 import { categoryNameSchema } from '../categories/categories.schema.js';
 
@@ -27,10 +27,18 @@ export const createTransactionPlanV1Schema = z.object({
   accountId: z.string().uuid(),
   occurredAt: z.string().datetime({ offset: true }),
   timeZone: timeZoneSchema,
+  invoiceCycle: invoiceCycleV1Schema.optional(),
   note: z.string().max(255).optional(),
   paid: z.boolean().default(true),
   plan: transactionPlanV1InputSchema,
 }).strict().superRefine((input, ctx) => {
+  if (input.plan.type === 'RECURRING_MONTHLY' && input.invoiceCycle !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['invoiceCycle'],
+      message: 'Recurring transactions always use the invoice cycle for each occurrence date',
+    });
+  }
   if (input.plan.type === 'INSTALLMENTS' && input.kind !== 'expense') {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,

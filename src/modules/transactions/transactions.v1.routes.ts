@@ -143,7 +143,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
 
   app.post('/', {
     schema: {
-      description: 'Create an income or expense transaction in the versioned contract',
+      description: 'Create an income or expense transaction. For card purchases, invoiceCycle CURRENT/PREVIOUS derives the invoice from occurredAt and timeZone; the 201 response includes invoiceId and invoicePeriod. A paid target returns 400 INVOICE_PAID.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       body: {
@@ -168,13 +168,15 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
           timeZone: { type: 'string', maxLength: 64 },
           note: { type: 'string', maxLength: 1000 },
           paid: { type: 'boolean' },
-          invoiceId: { type: ['string', 'null'], format: 'uuid', description: 'Card only: explicit invoice; prevails over the date' },
-          billingPeriodStart: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Card only: start of the current or one of the next 3 cycles without an invoice row' },
+          invoiceCycle: { type: 'string', enum: ['CURRENT', 'PREVIOUS'], description: 'Card only: choose the cycle containing occurredAt or the immediately prior cycle, using timeZone' },
+          invoiceId: { type: ['string', 'null'], format: 'uuid', description: 'Legacy card-only selector; cannot be combined with invoiceCycle or billingPeriodStart' },
+          billingPeriodStart: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Legacy card-only selector for a not-yet-created cycle; cannot be combined with invoiceCycle or invoiceId' },
         },
         additionalProperties: false,
       },
       response: {
         201: { type: 'object', additionalProperties: true },
+        400: { type: 'object', description: 'BAD_REQUEST for incompatible selectors; INVOICE_PAID when the selected cycle is paid', additionalProperties: true },
       },
     },
   }, async (request, reply) => {
@@ -189,7 +191,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
 
   app.post('/plans', {
     schema: {
-      description: 'Create a monthly credit-card installment plan or a monthly continuous recurring expense; the first occurrence is created atomically',
+      description: 'Create a monthly credit-card installment plan or a monthly continuous recurring expense; the first occurrence is created atomically. invoiceCycle applies only to the first installment and is rejected for recurring plans.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       body: {
@@ -204,6 +206,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
           accountId: { type: 'string', format: 'uuid' },
           occurredAt: { type: 'string', format: 'date-time' },
           timeZone: { type: 'string', minLength: 1, maxLength: 64 },
+          invoiceCycle: { type: 'string', enum: ['CURRENT', 'PREVIOUS'], description: 'INSTALLMENTS only; applies to the first installment. Later installments and recurring transactions follow each occurrence date.' },
           note: { type: 'string', maxLength: 255 },
           paid: { type: 'boolean', default: true },
           plan: {
@@ -219,6 +222,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
         additionalProperties: false,
       },
       response: {
+        400: { type: 'object', description: 'BAD_REQUEST for invalid cycle choice; INVOICE_PAID when the chosen first-installment cycle is paid', additionalProperties: true },
         201: {
           oneOf: [
             {

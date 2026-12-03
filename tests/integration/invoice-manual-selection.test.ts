@@ -37,6 +37,11 @@ async function cycles(): Promise<Cycle[]> {
   return billingCycleWindow(new Date().toISOString(), 15, 20, TZ, 3);
 }
 
+async function previousCycle(occurredAt: string): Promise<Cycle> {
+  const { previousBillingCycle } = await import('../../src/modules/credit-cards/domain/billing-cycle.js');
+  return previousBillingCycle(occurredAt, 15, 20, TZ);
+}
+
 /** Local noon in São Paulo as the UTC instant the API expects (zod datetime accepts only Z). */
 function noonOf(day: string): string {
   return new Date(`${day}T15:00:00.000Z`).toISOString();
@@ -111,6 +116,89 @@ async function postCharge(accountId: string, overrides: Record<string, unknown>)
 }
 
 describe('manual invoice selection on card charges', () => {
+  it('routes CURRENT and PREVIOUS from occurredAt, returns invoicePeriod, and updates OPEN/CLOSED invoices', async () => {
+    const window = await cycles();
+    const occurredAt = noonOf(window[0]!.periodStart);
+    const previous = await previousCycle(occurredAt);
+    const cardId = await createCard('Selection current previous card');
+    const currentInvoiceId = await createInvoice(cardId, window[0]!, 'OPEN');
+    const previousInvoiceId = await createInvoice(cardId, previous, 'OPEN');
+
+    const previousCharge = await postCharge(cardId, {
+      invoiceCycle: 'PREVIOUS', occurredAt,
+      clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000001',
+    });
+    expect(previousCharge.statusCode).toBe(201);
+    expect(previousCharge.json()).toMatchObject({
+      invoiceId: previousInvoiceId,
+      invoicePeriod: { periodStart: previous.periodStart, periodEnd: previous.periodEnd, status: 'OPEN' },
+    });
+
+    const current = await postCharge(cardId, {
+      invoiceCycle: 'CURRENT', occurredAt,
+      clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000002',
+    });
+    expect(current.statusCode).toBe(201);
+    expect(current.json()).toMatchObject({
+      invoiceId: currentInvoiceId,
+      invoicePeriod: { periodStart: window[0]!.periodStart, periodEnd: window[0]!.periodEnd, status: 'OPEN' },
+    });
+    expect(await invoiceTotal(currentInvoiceId)).toBe('50.00');
+    expect(await invoiceTotal(previousInvoiceId)).toBe('50.00');
+
+    const afterCurrent = await prisma.creditCardInvoice.findUniqueOrThrow({ where: { id: previousInvoiceId } });
+    expect(afterCurrent.status).toBe('CLOSED');
+    expect(afterCurrent.closedAt).not.toBeNull();
+    const closedCharge = await postCharge(cardId, {
+      invoiceCycle: 'PREVIOUS', occurredAt,
+      clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000003',
+    });
+    expect(closedCharge.statusCode).toBe(201);
+    expect(closedCharge.json().invoicePeriod.status).toBe('CLOSED');
+    expect(await invoiceTotal(previousInvoiceId)).toBe('100.00');
+    expect((await prisma.creditCardInvoice.findUniqueOrThrow({ where: { id: previousInvoiceId } })).closedAt?.toISOString()).toBe(afterCurrent.closedAt?.toISOString());
+  });
+
+  it('creates a missing PREVIOUS cycle, but blocks a PAID previous cycle', async () => {
+    const window = await cycles();
+    const occurredAt = noonOf(window[0]!.periodStart);
+    const previous = await previousCycle(occurredAt);
+    const newCardId = await createCard('Selection previous create card');
+    const created = await postCharge(newCardId, {
+      invoiceCycle: 'PREVIOUS', occurredAt,
+      clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000004',
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().invoicePeriod).toMatchObject({ periodStart: previous.periodStart, status: 'OPEN' });
+    const createdInvoice = await prisma.creditCardInvoice.findUniqueOrThrow({ where: { id: created.json().invoiceId as string } });
+    expect(createdInvoice.periodEnd.toISOString().slice(0, 10)).toBe(previous.periodEnd);
+
+    const paidCardId = await createCard('Selection previous paid card');
+    const paidInvoiceId = await createInvoice(paidCardId, previous, 'PAID', '100.00');
+    const refused = await postCharge(paidCardId, {
+      invoiceCycle: 'PREVIOUS', occurredAt,
+      clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000005',
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error.code).toBe('INVOICE_PAID');
+    expect(await invoiceTotal(paidInvoiceId)).toBe('100.00');
+    expect(await prisma.transaction.count({ where: { accountId: paidCardId } })).toBe(0);
+  });
+
+  it('includes invoiceCycle in idempotency and conflicts when a retry changes the selection', async () => {
+    const cardId = await createCard('Selection cycle idempotency card');
+    const mutationId = '7c2eeb2f-5c6e-4fc3-ae4b-000000000006';
+    const first = await postCharge(cardId, { invoiceCycle: 'CURRENT', clientMutationId: mutationId });
+    expect(first.statusCode).toBe(201);
+    const replay = await postCharge(cardId, { invoiceCycle: 'CURRENT', clientMutationId: mutationId });
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json().id).toBe(first.json().id);
+    const conflict = await postCharge(cardId, { invoiceCycle: 'PREVIOUS', clientMutationId: mutationId });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(await prisma.creditCardInvoice.count({ where: { cardAccountId: cardId } })).toBe(1);
+  });
+
   it('uses an explicit OPEN invoice over the purchase date and creates no automatic invoice', async () => {
     const window = await cycles();
     const cardId = await createCard('Selection explicit card');

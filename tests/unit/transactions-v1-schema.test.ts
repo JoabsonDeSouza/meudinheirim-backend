@@ -16,6 +16,8 @@ const validInput = {
 describe('V1 transaction DTO validation', () => {
   it('accepts money with a stable category code, UUID account and UTC instant', () => {
     expect(createTransactionV1Schema.safeParse(validInput).success).toBe(true);
+    expect(createTransactionV1Schema.safeParse({ ...validInput, invoiceCycle: 'CURRENT' }).success).toBe(true);
+    expect(createTransactionV1Schema.safeParse({ ...validInput, invoiceCycle: 'PREVIOUS' }).success).toBe(true);
   });
 
   it('rejects decimal amounts, missing currency, invalid UUID and unknown fields', () => {
@@ -29,5 +31,15 @@ describe('V1 transaction DTO validation', () => {
     expect(createTransactionV1Schema.safeParse({ ...validInput, note: 'x'.repeat(1001) }).success).toBe(false);
     expect(createTransactionV1Schema.safeParse({ ...validInput, occurredAt: '2026-10-13T12:34:56' }).success).toBe(false);
     expect(createTransactionV1Schema.safeParse({ ...validInput, timeZone: 'Mars/Olympus' }).success).toBe(false);
+    expect(createTransactionV1Schema.safeParse({ ...validInput, invoiceCycle: 'NEXT' }).success).toBe(false);
+  });
+
+  it('rejects mixing cycle choice with legacy invoice selectors while retaining legacy selectors', () => {
+    const invoiceId = '5a7cde52-ae08-4ce0-92a4-c6a87127e130';
+    expect(createTransactionV1Schema.safeParse({ ...validInput, invoiceId }).success).toBe(true);
+    expect(createTransactionV1Schema.safeParse({ ...validInput, billingPeriodStart: '2026-10-15' }).success).toBe(true);
+    expect(createTransactionV1Schema.safeParse({ ...validInput, invoiceId, billingPeriodStart: '2026-10-15' }).success).toBe(false);
+    expect(createTransactionV1Schema.safeParse({ ...validInput, invoiceCycle: 'CURRENT', invoiceId }).success).toBe(false);
+    expect(createTransactionV1Schema.safeParse({ ...validInput, invoiceCycle: 'PREVIOUS', billingPeriodStart: '2026-10-15' }).success).toBe(false);
   });
 });
