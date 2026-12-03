@@ -35,16 +35,18 @@ describe('zero-balance invoice settlement', () => {
     mocks.appendSyncChange.mockResolvedValue(undefined);
   });
 
-  it('accepts an explicit zero amount in the payment request schema', () => {
-    expect(payInvoiceV1Schema.safeParse({
+  it('allows source fields to be omitted together and rejects a partial pair', () => {
+    const withoutSource = {
       clientMutationId: 'a6666666-6666-4666-8666-666666666666',
       expectedVersion: 3,
-      sourceAccountId,
-      expectedSourceVersion: 4,
       expectedCardVersion: 7,
       amount: { minorUnits: 0, currency: 'BRL' },
       timeZone: 'America/Sao_Paulo',
-    }).success).toBe(true);
+    };
+    expect(payInvoiceV1Schema.safeParse(withoutSource).success).toBe(true);
+    expect(payInvoiceV1Schema.safeParse({ ...withoutSource, sourceAccountId }).success).toBe(false);
+    expect(payInvoiceV1Schema.safeParse({ ...withoutSource, expectedSourceVersion: 4 }).success).toBe(false);
+    expect(payInvoiceV1Schema.safeParse({ ...withoutSource, sourceAccountId, expectedSourceVersion: 4 }).success).toBe(true);
   });
 
   it('marks a CLOSED zero-balance invoice PAID without creating a cash movement', async () => {
@@ -96,8 +98,6 @@ describe('zero-balance invoice settlement', () => {
     const result = await payInvoiceV1(invoiceId, householdId, userId, {
       clientMutationId: 'a7777777-7777-4777-8777-777777777777',
       expectedVersion: 3,
-      sourceAccountId,
-      expectedSourceVersion: 4,
       expectedCardVersion: 7,
       timeZone: 'America/Sao_Paulo',
     });
@@ -114,6 +114,7 @@ describe('zero-balance invoice settlement', () => {
     expect(tx.creditCardInvoice.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'PAID', version: { increment: 1 }, paidAt: expect.any(Date) }),
     }));
+    expect(tx.account.findFirst).not.toHaveBeenCalled();
     expect(tx.transaction.create).not.toHaveBeenCalled();
     expect(tx.invoicePayment.create).not.toHaveBeenCalled();
     expect(tx.account.updateMany).not.toHaveBeenCalled();

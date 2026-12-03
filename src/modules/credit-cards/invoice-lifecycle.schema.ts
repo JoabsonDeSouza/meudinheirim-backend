@@ -22,12 +22,22 @@ export type CloseInvoiceInput = z.infer<typeof closeInvoiceSchema>;
 export const payInvoiceV1Schema = z.object({
   clientMutationId: z.string().uuid(),
   expectedVersion: z.number().int().positive(),
-  sourceAccountId: z.string().uuid(),
-  expectedSourceVersion: z.number().int().positive(),
+  sourceAccountId: z.string().uuid().optional(),
+  expectedSourceVersion: z.number().int().positive().optional(),
   expectedCardVersion: z.number().int().positive(),
   amount: moneyDtoSchema.refine((value) => value.minorUnits >= 0, 'Payment amount cannot be negative').optional(),
   timeZone: timeZoneSchema,
-}).strict();
+}).strict().superRefine((input, context) => {
+  const hasSourceAccountId = input.sourceAccountId !== undefined;
+  const hasExpectedSourceVersion = input.expectedSourceVersion !== undefined;
+  if (hasSourceAccountId !== hasExpectedSourceVersion) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [hasSourceAccountId ? 'expectedSourceVersion' : 'sourceAccountId'],
+      message: 'sourceAccountId and expectedSourceVersion must be provided together',
+    });
+  }
+});
 
 export type PayInvoiceV1Input = z.infer<typeof payInvoiceV1Schema>;
 

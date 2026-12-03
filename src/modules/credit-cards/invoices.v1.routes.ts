@@ -45,15 +45,17 @@ export async function creditCardInvoiceV1Routes(app: FastifyInstance): Promise<v
 
   app.post<{ Params: { invoiceId: string } }>('/invoices/:invoiceId/pay', {
     schema: {
-      description: 'Pay all or part of a closed invoice atomically from a same-currency bank account; a zero-balance invoice is settled without a money movement',
+      description: 'Pay all or part of a closed invoice atomically from a same-currency bank account. For an invoice with no outstanding balance, sourceAccountId and expectedSourceVersion may be omitted; no money movement is created.',
       tags: ['Credit Cards'], security: [{ bearerAuth: [] }],
       params: { type: 'object', required: ['invoiceId'], properties: { invoiceId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
       querystring: { type: 'object', properties: { householdId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
       body: {
-        type: 'object', required: ['clientMutationId', 'expectedVersion', 'sourceAccountId', 'expectedSourceVersion', 'expectedCardVersion', 'timeZone'],
+        type: 'object', required: ['clientMutationId', 'expectedVersion', 'expectedCardVersion', 'timeZone'],
         properties: {
-          clientMutationId: { type: 'string', format: 'uuid' }, expectedVersion: { type: 'integer', minimum: 1 }, sourceAccountId: { type: 'string', format: 'uuid' },
-          expectedSourceVersion: { type: 'integer', minimum: 1 }, expectedCardVersion: { type: 'integer', minimum: 1 },
+          clientMutationId: { type: 'string', format: 'uuid' }, expectedVersion: { type: 'integer', minimum: 1 },
+          sourceAccountId: { type: 'string', format: 'uuid', description: 'Required with expectedSourceVersion when invoice has an outstanding balance; optional as a pair for zero-balance settlement.' },
+          expectedSourceVersion: { type: 'integer', minimum: 1, description: 'Required with sourceAccountId when invoice has an outstanding balance; optional as a pair for zero-balance settlement.' },
+          expectedCardVersion: { type: 'integer', minimum: 1 },
           amount: {
             type: 'object', required: ['minorUnits', 'currency'],
             properties: {

@@ -112,8 +112,6 @@ describe('persisted invoice lifecycle', () => {
     const paymentPayload = {
       clientMutationId: '22345678-90ab-4cde-8f01-1234567890ac',
       expectedVersion: 2,
-      sourceAccountId: fixture.bankAccountId,
-      expectedSourceVersion: 1,
       expectedCardVersion: 2,
       amount: { minorUnits: 0, currency: 'BRL' },
       timeZone: 'America/Sao_Paulo',
@@ -163,6 +161,35 @@ describe('persisted invoice lifecycle', () => {
     ]);
     expect(bankAfter.availableBalance.toFixed(2)).toBe(bankBefore.availableBalance.toFixed(2));
     expect(cardAfter.balance.toFixed(2)).toBe(cardBefore.balance.toFixed(2));
+  });
+
+  it('requires source account and version when a closed invoice still has outstanding balance', async () => {
+    const fixture = await createInvoiceFixture();
+    const closed = await app.inject({
+      method: 'POST',
+      url: `/v1/credit-cards/invoices/${fixture.invoiceId}/close`,
+      headers: { authorization: 'Bearer invoice-user' },
+      payload: closePayload('11234567-890a-4cde-8f01-1234567890ac'),
+    });
+    expect(closed.statusCode).toBe(200);
+
+    const rejected = await app.inject({
+      method: 'POST',
+      url: `/v1/credit-cards/invoices/${fixture.invoiceId}/pay`,
+      headers: { authorization: 'Bearer invoice-user' },
+      payload: {
+        clientMutationId: '22345678-90ab-4cde-8f01-1234567890ad',
+        expectedVersion: 2,
+        expectedCardVersion: 2,
+        timeZone: 'America/Sao_Paulo',
+      },
+    });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().error.message).toMatch(/source bank account and expected source version are required/i);
+
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    expect((await prisma.creditCardInvoice.findUniqueOrThrow({ where: { id: fixture.invoiceId } })).status).toBe('CLOSED');
+    expect(await prisma.invoicePayment.count({ where: { invoiceId: fixture.invoiceId } })).toBe(0);
   });
 
   it('closes, pays and refunds an invoice once with atomic account and transaction effects', async () => {

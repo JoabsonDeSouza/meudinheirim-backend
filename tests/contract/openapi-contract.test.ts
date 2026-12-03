@@ -13,6 +13,7 @@ interface OpenApiPath {
 }
 
 interface OpenApiOperation {
+  readonly description?: string;
   readonly requestBody?: {
     readonly content?: Readonly<Record<string, { readonly schema?: OpenApiSchema }>>;
   };
@@ -127,6 +128,11 @@ describe('versioned OpenAPI contract', () => {
     const amountMinorUnits = request?.properties?.amount?.properties?.minorUnits;
     const response = pay?.responses?.['200']?.content?.['application/json']?.schema;
 
+    expect(request?.required).toContain('expectedCardVersion');
+    expect(request?.required).not.toContain('sourceAccountId');
+    expect(request?.required).not.toContain('expectedSourceVersion');
+    expect(request?.properties?.sourceAccountId?.description).toMatch(/optional as a pair for zero-balance settlement/i);
+    expect(pay?.description).toMatch(/may be omitted/i);
     expect(amountMinorUnits?.minimum).toBe(0);
     expect(response?.properties?.paymentId?.type).toEqual(expect.arrayContaining(['string', 'null']));
     expect(response?.properties?.paymentId?.type).toHaveLength(2);
