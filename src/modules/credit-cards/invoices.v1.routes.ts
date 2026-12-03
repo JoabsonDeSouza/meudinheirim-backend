@@ -45,7 +45,7 @@ export async function creditCardInvoiceV1Routes(app: FastifyInstance): Promise<v
 
   app.post<{ Params: { invoiceId: string } }>('/invoices/:invoiceId/pay', {
     schema: {
-      description: 'Pay all or part of a closed invoice atomically from a same-currency bank account',
+      description: 'Pay all or part of a closed invoice atomically from a same-currency bank account; a zero-balance invoice is settled without a money movement',
       tags: ['Credit Cards'], security: [{ bearerAuth: [] }],
       params: { type: 'object', required: ['invoiceId'], properties: { invoiceId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
       querystring: { type: 'object', properties: { householdId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
@@ -57,14 +57,38 @@ export async function creditCardInvoiceV1Routes(app: FastifyInstance): Promise<v
           amount: {
             type: 'object', required: ['minorUnits', 'currency'],
             properties: {
-              minorUnits: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+              minorUnits: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
               currency: { type: 'string', enum: ['BRL', 'USD'] },
             }, additionalProperties: false,
           },
           timeZone: { type: 'string', minLength: 1, maxLength: 64 },
         }, additionalProperties: false,
       },
-      response: { 200: { type: 'object', additionalProperties: true } },
+      response: {
+        200: {
+          type: 'object',
+          description: 'When the invoice has no outstanding balance, status is PAID and paymentId/transactionId are null because no cash movement is created.',
+          required: ['invoiceId', 'status', 'version', 'paymentId', 'transactionId', 'paidAmount', 'outstandingAmount'],
+          properties: {
+            invoiceId: { type: 'string', format: 'uuid' },
+            status: { type: 'string', enum: ['CLOSED', 'PAID'] },
+            version: { type: 'integer', minimum: 1 },
+            paymentId: { type: ['string', 'null'], format: 'uuid' },
+            transactionId: { type: ['string', 'null'], format: 'uuid' },
+            paidAmount: {
+              type: 'object', required: ['minorUnits', 'currency'],
+              properties: { minorUnits: { type: 'integer' }, currency: { type: 'string', enum: ['BRL', 'USD'] } },
+              additionalProperties: false,
+            },
+            outstandingAmount: {
+              type: 'object', required: ['minorUnits', 'currency'],
+              properties: { minorUnits: { type: 'integer' }, currency: { type: 'string', enum: ['BRL', 'USD'] } },
+              additionalProperties: false,
+            },
+          },
+          additionalProperties: false,
+        },
+      },
     },
   }, async (request, reply) => {
     const { invoiceId } = invoiceIdParamsSchema.parse(request.params);

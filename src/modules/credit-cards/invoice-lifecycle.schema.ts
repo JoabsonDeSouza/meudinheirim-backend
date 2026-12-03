@@ -25,7 +25,7 @@ export const payInvoiceV1Schema = z.object({
   sourceAccountId: z.string().uuid(),
   expectedSourceVersion: z.number().int().positive(),
   expectedCardVersion: z.number().int().positive(),
-  amount: moneyDtoSchema.refine((value) => value.minorUnits > 0, 'Payment amount must be positive').optional(),
+  amount: moneyDtoSchema.refine((value) => value.minorUnits >= 0, 'Payment amount cannot be negative').optional(),
   timeZone: timeZoneSchema,
 }).strict();
 
@@ -53,8 +53,8 @@ export const invoicePaymentResultSchema = z.object({
   invoiceId: z.string().uuid(),
   status: z.enum(['CLOSED', 'PAID']),
   version: z.number().int().positive(),
-  paymentId: z.string().uuid(),
-  transactionId: z.string().uuid(),
+  paymentId: z.string().uuid().nullable(),
+  transactionId: z.string().uuid().nullable(),
   paidAmount: moneyDtoSchema,
   outstandingAmount: moneyDtoSchema,
 }).strict();

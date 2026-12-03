@@ -170,9 +170,38 @@ export async function payInvoiceV1(
     });
     const alreadyPaid = paidAggregate._sum.amount ?? new Prisma.Decimal(0);
     const outstanding = invoice.totalAmount.sub(alreadyPaid);
-    if (!outstanding.greaterThan(0)) throw new BadRequestError('Invoice has no outstanding balance');
     const amount = input.amount ? minorUnitsToDecimal(input.amount) : outstanding;
     if (input.amount && input.amount.currency !== currency) throw new BadRequestError('Payment currency must match invoice currency');
+    if (!outstanding.greaterThan(0)) {
+      if (amount.greaterThan(0)) throw new BadRequestError('Invoice has no outstanding balance');
+      const now = new Date();
+      const nextVersion = input.expectedVersion + 1;
+      const updated = await tx.creditCardInvoice.updateMany({
+        where: { id: invoice.id, householdId, version: input.expectedVersion, status: InvoiceStatus.CLOSED },
+        data: { status: InvoiceStatus.PAID, version: { increment: 1 }, paidAt: now },
+      });
+      if (updated.count !== 1) throw new VersionConflictError();
+      const zero = amountDto(new Prisma.Decimal(0), currency);
+      const result = invoicePaymentResultSchema.parse({
+        invoiceId: invoice.id,
+        status: InvoiceStatus.PAID,
+        version: nextVersion,
+        paymentId: null,
+        transactionId: null,
+        paidAmount: zero,
+        outstandingAmount: zero,
+      });
+      await saveMutationReceipt(tx, identity, 'invoice_payment', invoice.id, result);
+      await appendSyncChange(tx, {
+        householdId,
+        entityType: 'invoice',
+        entityId: invoice.id,
+        version: nextVersion,
+        payload: result,
+      });
+      return result;
+    }
+    if (!amount.greaterThan(0)) throw new BadRequestError('Payment amount must be positive');
     if (amount.greaterThan(outstanding)) throw new BadRequestError('Payment exceeds invoice outstanding balance');
     if (sourceAccount.availableBalance.lessThan(amount)) throw new BadRequestError('Insufficient source account balance');
 

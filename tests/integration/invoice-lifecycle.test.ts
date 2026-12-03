@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { Pool } from 'pg';
+import { Prisma } from '../../src/generated/prisma/client.js';
 
 import { disposeBootstrapTestDb, getBootstrapTestDb } from '../helpers/db-context.js';
 
@@ -91,6 +92,79 @@ function closePayload(clientMutationId: string, expectedVersion = 1): { clientMu
 }
 
 describe('persisted invoice lifecycle', () => {
+  it('settles a closed zero-balance invoice as PAID without a payment transaction', async () => {
+    const fixture = await createInvoiceFixture();
+    const closed = await app.inject({
+      method: 'POST',
+      url: `/v1/credit-cards/invoices/${fixture.invoiceId}/close`,
+      headers: { authorization: 'Bearer invoice-user' },
+      payload: closePayload('11234567-890a-4cde-8f01-1234567890ab'),
+    });
+    expect(closed.statusCode).toBe(200);
+
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    await prisma.creditCardInvoice.update({ where: { id: fixture.invoiceId }, data: { totalAmount: new Prisma.Decimal('0.00') } });
+    const [bankBefore, cardBefore] = await Promise.all([
+      prisma.account.findUniqueOrThrow({ where: { id: fixture.bankAccountId } }),
+      prisma.account.findUniqueOrThrow({ where: { id: fixture.cardAccountId } }),
+    ]);
+
+    const paymentPayload = {
+      clientMutationId: '22345678-90ab-4cde-8f01-1234567890ac',
+      expectedVersion: 2,
+      sourceAccountId: fixture.bankAccountId,
+      expectedSourceVersion: 1,
+      expectedCardVersion: 2,
+      amount: { minorUnits: 0, currency: 'BRL' },
+      timeZone: 'America/Sao_Paulo',
+    };
+    const paid = await app.inject({
+      method: 'POST',
+      url: `/v1/credit-cards/invoices/${fixture.invoiceId}/pay`,
+      headers: { authorization: 'Bearer invoice-user' },
+      payload: paymentPayload,
+    });
+    expect(paid.statusCode).toBe(200);
+    expect(paid.json()).toMatchObject({
+      invoiceId: fixture.invoiceId,
+      status: 'PAID',
+      version: 3,
+      paymentId: null,
+      transactionId: null,
+      paidAmount: { minorUnits: 0, currency: 'BRL' },
+      outstandingAmount: { minorUnits: 0, currency: 'BRL' },
+    });
+    const replay = await app.inject({
+      method: 'POST',
+      url: `/v1/credit-cards/invoices/${fixture.invoiceId}/pay`,
+      headers: { authorization: 'Bearer invoice-user' },
+      payload: paymentPayload,
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(paid.json());
+
+    const listed = await app.inject({
+      method: 'GET',
+      url: `/v1/credit-cards/invoices?householdId=${householdId}&cardAccountId=${fixture.cardAccountId}`,
+      headers: { authorization: 'Bearer invoice-user' },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().items).toContainEqual(expect.objectContaining({
+      id: fixture.invoiceId,
+      status: 'PAID',
+      paidAt: expect.any(String),
+      outstandingAmount: { minorUnits: 0, currency: 'BRL' },
+    }));
+    expect(await prisma.invoicePayment.count({ where: { invoiceId: fixture.invoiceId } })).toBe(0);
+    expect(await prisma.transaction.count({ where: { invoiceId: fixture.invoiceId, type: 'TRANSFER' } })).toBe(0);
+    const [bankAfter, cardAfter] = await Promise.all([
+      prisma.account.findUniqueOrThrow({ where: { id: fixture.bankAccountId } }),
+      prisma.account.findUniqueOrThrow({ where: { id: fixture.cardAccountId } }),
+    ]);
+    expect(bankAfter.availableBalance.toFixed(2)).toBe(bankBefore.availableBalance.toFixed(2));
+    expect(cardAfter.balance.toFixed(2)).toBe(cardBefore.balance.toFixed(2));
+  });
+
   it('closes, pays and refunds an invoice once with atomic account and transaction effects', async () => {
     const fixture = await createInvoiceFixture();
     const closed = await app.inject({
