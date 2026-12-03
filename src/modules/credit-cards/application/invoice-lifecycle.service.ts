@@ -151,19 +151,6 @@ export async function payInvoiceV1(
     if (invoice.version !== input.expectedVersion) throw new VersionConflictError();
     transitionInvoiceStatus(requireInvoiceState(invoice.status), 'pay');
     const currency = supportedCurrency(invoice.currency);
-    await lockAccountRows(tx, [input.sourceAccountId, invoice.cardAccountId]);
-    const [sourceAccount, cardAccount] = await Promise.all([
-      tx.account.findFirst({ where: { id: input.sourceAccountId, householdId, isActive: true } }),
-      tx.account.findFirst({ where: { id: invoice.cardAccountId, householdId, isActive: true } }),
-    ]);
-    if (!sourceAccount || !cardAccount) throw new NotFoundError('Account');
-    if (sourceAccount.type === 'CREDIT' || cardAccount.type !== 'CREDIT') throw new BadRequestError('Invoice payments require a bank source and credit-card destination');
-    if (supportedCurrency(sourceAccount.currency) !== currency || supportedCurrency(cardAccount.currency) !== currency) {
-      throw new BadRequestError('Payment currency must match invoice and both accounts');
-    }
-    if (sourceAccount.version !== input.expectedSourceVersion || cardAccount.version !== input.expectedCardVersion) {
-      throw new VersionConflictError();
-    }
     const paidAggregate = await tx.invoicePayment.aggregate({
       where: { invoiceId: invoice.id, refundedAt: null },
       _sum: { amount: true },
@@ -203,6 +190,23 @@ export async function payInvoiceV1(
     }
     if (!amount.greaterThan(0)) throw new BadRequestError('Payment amount must be positive');
     if (amount.greaterThan(outstanding)) throw new BadRequestError('Payment exceeds invoice outstanding balance');
+
+    if (input.sourceAccountId === undefined || input.expectedSourceVersion === undefined) {
+      throw new BadRequestError('A source bank account and expected source version are required when the invoice has an outstanding balance');
+    }
+    await lockAccountRows(tx, [input.sourceAccountId, invoice.cardAccountId]);
+    const [sourceAccount, cardAccount] = await Promise.all([
+      tx.account.findFirst({ where: { id: input.sourceAccountId, householdId, isActive: true } }),
+      tx.account.findFirst({ where: { id: invoice.cardAccountId, householdId, isActive: true } }),
+    ]);
+    if (!sourceAccount || !cardAccount) throw new NotFoundError('Account');
+    if (sourceAccount.type === 'CREDIT' || cardAccount.type !== 'CREDIT') throw new BadRequestError('Invoice payments require a bank source and credit-card destination');
+    if (supportedCurrency(sourceAccount.currency) !== currency || supportedCurrency(cardAccount.currency) !== currency) {
+      throw new BadRequestError('Payment currency must match invoice and both accounts');
+    }
+    if (sourceAccount.version !== input.expectedSourceVersion || cardAccount.version !== input.expectedCardVersion) {
+      throw new VersionConflictError();
+    }
     if (sourceAccount.availableBalance.lessThan(amount)) throw new BadRequestError('Insufficient source account balance');
 
     const sourceUpdated = await updateAccountBalance(tx, sourceAccount, input.expectedSourceVersion, amount.negated());
