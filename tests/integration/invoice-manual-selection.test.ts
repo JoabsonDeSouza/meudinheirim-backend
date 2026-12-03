@@ -53,7 +53,7 @@ function addDays(day: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-async function createCard(name: string): Promise<string> {
+async function createCard(name: string, closingDay = 15, dueDay = 20): Promise<string> {
   const card = await prisma.account.create({
     data: {
       householdId,
@@ -63,8 +63,8 @@ async function createCard(name: string): Promise<string> {
       creditLimit: new Prisma.Decimal('5000.00'),
       totalLimit: new Prisma.Decimal('5000.00'),
       availableLimit: new Prisma.Decimal('5000.00'),
-      closingDay: 15,
-      dueDay: 20,
+      closingDay,
+      dueDay,
     },
   });
   return card.id;
@@ -116,6 +116,55 @@ async function postCharge(accountId: string, overrides: Record<string, unknown>)
 }
 
 describe('manual invoice selection on card charges', () => {
+  it('reuses the expected and previous invoices for a 26 November purchase with close day 29', async () => {
+    const cardId = await createCard('November cycle boundary card', 29, 5);
+    const novemberInvoiceId = await createInvoice(cardId, {
+      periodStart: '2026-10-29',
+      periodEnd: '2026-11-29',
+      dueDate: '2026-12-05',
+    }, 'OPEN', '80.00');
+    const octoberInvoiceId = await createInvoice(cardId, {
+      periodStart: '2026-09-29',
+      periodEnd: '2026-10-29',
+      dueDate: '2026-11-05',
+    }, 'OPEN', '60.00');
+
+    const previous = await postCharge(cardId, {
+      invoiceCycle: 'PREVIOUS',
+      occurredAt: noonOf('2026-11-26'),
+      clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000011',
+    });
+    expect(previous.statusCode).toBe(201);
+    expect(previous.json()).toMatchObject({
+      invoiceId: octoberInvoiceId,
+      invoicePeriod: {
+        periodStart: '2026-09-29',
+        periodEnd: '2026-10-29',
+        dueDate: '2026-11-05',
+        status: 'OPEN',
+      },
+    });
+
+    const current = await postCharge(cardId, {
+      invoiceCycle: 'CURRENT',
+      occurredAt: noonOf('2026-11-26'),
+      clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000010',
+    });
+    expect(current.statusCode).toBe(201);
+    expect(current.json()).toMatchObject({
+      invoiceId: novemberInvoiceId,
+      invoicePeriod: {
+        periodStart: '2026-10-29',
+        periodEnd: '2026-11-29',
+        dueDate: '2026-12-05',
+        status: 'OPEN',
+      },
+    });
+    expect(await invoiceTotal(novemberInvoiceId)).toBe('130.00');
+    expect(await invoiceTotal(octoberInvoiceId)).toBe('110.00');
+    expect(await prisma.creditCardInvoice.count({ where: { cardAccountId: cardId } })).toBe(2);
+  });
+
   it('routes CURRENT and PREVIOUS from occurredAt, returns invoicePeriod, and updates OPEN/CLOSED invoices', async () => {
     const window = await cycles();
     const occurredAt = noonOf(window[0]!.periodStart);

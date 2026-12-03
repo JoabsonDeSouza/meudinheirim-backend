@@ -22,6 +22,8 @@ interface OpenApiOperation {
 }
 
 interface OpenApiSchema {
+  readonly type?: string | readonly string[];
+  readonly description?: string;
   readonly enum?: readonly unknown[];
   readonly const?: unknown;
   readonly minimum?: number;
@@ -116,6 +118,22 @@ describe('versioned OpenAPI contract', () => {
     const planSchema = plan?.requestBody?.content?.['application/json']?.schema;
     expect(planSchema?.properties?.invoiceCycle?.enum).toEqual(['CURRENT', 'PREVIOUS']);
     expect(plan?.responses?.['400']).toBeDefined();
+  });
+
+  it('documents zero-balance invoice settlement without a payment transaction', () => {
+    const document = app.swagger() as OpenApiDocument;
+    const pay = document.paths['/v1/credit-cards/invoices/{invoiceId}/pay']?.post as OpenApiOperation | undefined;
+    const request = pay?.requestBody?.content?.['application/json']?.schema;
+    const amountMinorUnits = request?.properties?.amount?.properties?.minorUnits;
+    const response = pay?.responses?.['200']?.content?.['application/json']?.schema;
+
+    expect(amountMinorUnits?.minimum).toBe(0);
+    expect(response?.properties?.paymentId?.type).toEqual(expect.arrayContaining(['string', 'null']));
+    expect(response?.properties?.paymentId?.type).toHaveLength(2);
+    expect(response?.properties?.transactionId?.type).toEqual(expect.arrayContaining(['string', 'null']));
+    expect(response?.properties?.transactionId?.type).toHaveLength(2);
+    expect(response?.description).toMatch(/no outstanding balance/i);
+    expect(response?.description).toMatch(/paymentId\/transactionId are null/i);
   });
 
   it('documents public auth configuration and health/readiness routes', () => {
