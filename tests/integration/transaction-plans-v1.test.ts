@@ -172,8 +172,24 @@ describe('V1 transaction plans', () => {
     expect(listedInstallments).toHaveLength(4);
   });
 
-  it('applies PREVIOUS only to the first installment; later installments follow their own dates', async () => {
+  it('applies PREVIOUS only to the first installment: it takes the latest closed unpaid cycle, later ones follow their dates', async () => {
     const accountId = await createPlanTestCard('Previous cycle installment card');
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    const { previousBillingCycle } = await import('../../src/modules/credit-cards/domain/billing-cycle.js');
+    const lastClosed = previousBillingCycle(new Date().toISOString(), 10, 20, 'America/Sao_Paulo');
+    const closed = await prisma.creditCardInvoice.create({
+      data: {
+        householdId,
+        cardAccountId: accountId,
+        periodStart: new Date(`${lastClosed.periodStart}T00:00:00.000Z`),
+        periodEnd: new Date(`${lastClosed.periodEnd}T00:00:00.000Z`),
+        dueDate: new Date(`${lastClosed.dueDate}T00:00:00.000Z`),
+        status: 'CLOSED',
+        currency: 'BRL',
+        totalAmount: '50.00',
+        closedAt: new Date(),
+      },
+    });
     const response = await app.inject({
       method: 'POST',
       url: '/v1/transactions/plans',
@@ -189,12 +205,10 @@ describe('V1 transaction plans', () => {
     });
     expect(response.statusCode, JSON.stringify(response.json())).toBe(201);
     const body = response.json() as { items: Array<{ id: string; invoiceId: string }> };
-    const { prisma } = await import('../../src/shared/db/prisma.js');
-    const invoices = await prisma.creditCardInvoice.findMany({
-      where: { id: { in: body.items.map((item) => item.invoiceId) } },
-      orderBy: { periodStart: 'asc' },
-    });
-    expect(invoices.map((invoice) => invoice.periodStart.toISOString().slice(0, 10))).toEqual(['2025-12-10', '2026-02-10']);
+    expect(body.items[0]!.invoiceId).toBe(closed.id);
+    const second = await prisma.creditCardInvoice.findUniqueOrThrow({ where: { id: body.items[1]!.invoiceId } });
+    expect(second.periodStart.toISOString().slice(0, 10)).toBe('2026-02-10');
+    expect((await prisma.creditCardInvoice.findUniqueOrThrow({ where: { id: closed.id } })).totalAmount.toFixed(2)).toBe('60.00');
   });
 
   it('rejects cycle selection for recurring plans', async () => {

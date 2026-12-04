@@ -113,6 +113,10 @@ describe('versioned OpenAPI contract', () => {
     const transaction = document.paths['/v1/transactions/']?.post as OpenApiOperation | undefined;
     const transactionSchema = transaction?.requestBody?.content?.['application/json']?.schema;
     expect(transactionSchema?.properties?.invoiceCycle?.enum).toEqual(['CURRENT', 'PREVIOUS']);
+    expect(transactionSchema?.properties?.invoiceCycle?.description).toMatch(/cycle containing today.*independent of occurredAt/i);
+    expect(transactionSchema?.properties?.invoiceCycle?.description).toMatch(/immediately preceding calendar cycle/i);
+    expect(transaction?.description).toMatch(/CLOSED unpaid invoices accept retroactive purchases/i);
+    expect(transaction?.description).toMatch(/PAID invoices are never chosen/i);
     expect(transaction?.responses?.['400']).toBeDefined();
 
     const plan = document.paths['/v1/transactions/plans']?.post as OpenApiOperation | undefined;
