@@ -288,6 +288,7 @@ export async function createTransactionV1WithTx(
   if (cardPreview?.type === AccountType.CREDIT) {
     // Invoice before account: the same lock order as updateTransactionV1.
     await lockInvoiceForSelection(tx, {
+      householdId,
       cardAccountId: input.accountId,
       closingDay: cardPreview.closingDay,
       dueDay: cardPreview.dueDay,
@@ -459,6 +460,7 @@ export async function updateTransactionV1(
     const keepInvoice = existing.account.type === AccountType.CREDIT && input.occurredAt === undefined && input.timeZone === undefined;
     if (existing.account.type === AccountType.CREDIT && !keepInvoice) {
       invoiceIdsToLock.push(await lockInvoiceForSelection(tx, {
+        householdId,
         cardAccountId: existing.account.id,
         closingDay: existing.account.closingDay,
         dueDay: existing.account.dueDay,
