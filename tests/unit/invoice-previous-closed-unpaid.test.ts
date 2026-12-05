@@ -4,22 +4,21 @@ import { InvoiceStatus } from '../../src/generated/prisma/enums.js';
 import { lockInvoiceForSelection, resolveInvoiceForCharge } from '../../src/modules/credit-cards/domain/invoice-cycle.js';
 
 const TZ = 'America/Sao_Paulo';
-const NO_PREVIOUS = 'Não há fatura anterior em aberto para pagamento/lançamento';
-
 interface Row {
   id: string;
   periodStart: string;
   periodEnd: string;
   dueDate: string;
   status: InvoiceStatus;
+  closedAt: string | null;
   currency: string;
   totalAmount: Prisma.Decimal;
   payments: Array<{ amount: Prisma.Decimal }>;
 }
 
-function invoice(id: string, periodStart: string, periodEnd: string, dueDate: string, status: InvoiceStatus, total: string, paid?: string): Row {
+function invoice(id: string, periodStart: string, periodEnd: string, dueDate: string, status: InvoiceStatus, total: string, paid?: string, currency = 'BRL'): Row {
   return {
-    id, periodStart, periodEnd, dueDate, status, currency: 'BRL',
+    id, periodStart, periodEnd, dueDate, status, closedAt: null, currency,
     totalAmount: new Prisma.Decimal(total),
     payments: paid === undefined ? [] : [{ amount: new Prisma.Decimal(paid) }],
   };
@@ -49,10 +48,11 @@ function purchaseInput(): ResolveInput {
 function fakeTx(rows: Row[]): FakeTx {
   const dayOf = (value: Date): string => value.toISOString().slice(0, 10);
   const byPeriod = (periodStart: Date): Row | null => rows.find((row) => row.periodStart === dayOf(periodStart)) ?? null;
-  const insert = (data: { periodStart: Date; periodEnd: Date; dueDate: Date; status: InvoiceStatus; currency: string; totalAmount: Prisma.Decimal }): { id: string } => {
+  const insert = (data: { periodStart: Date; periodEnd: Date; dueDate: Date; status: InvoiceStatus; closedAt?: Date | null; currency: string; totalAmount: Prisma.Decimal }): { id: string } => {
     const row: Row = {
       id: `created-${rows.length + 1}`, periodStart: dayOf(data.periodStart), periodEnd: dayOf(data.periodEnd),
-      dueDate: dayOf(data.dueDate), status: data.status, currency: data.currency, totalAmount: data.totalAmount, payments: [],
+      dueDate: dayOf(data.dueDate), status: data.status, closedAt: data.closedAt?.toISOString() ?? null,
+      currency: data.currency, totalAmount: data.totalAmount, payments: [],
     };
     rows.push(row);
     return { id: row.id };
@@ -128,15 +128,49 @@ describe('CURRENT and PREVIOUS on 3 Dec for a 19 Nov purchase (closing 29, due 5
     expect(tx.creditCardInvoice.upsert).not.toHaveBeenCalled();
   });
 
-  it('PREVIOUS never falls back to an older invoice when the selected cycle has no balance', async () => {
+  it('PREVIOUS creates a missing ended cycle as CLOSED with closedAt now', async () => {
     const rows = [
-      invoice('inv-aug', '2026-08-29', '2026-09-29', '2026-10-05', InvoiceStatus.CLOSED, '50.00'),
       invoice('inv-sep', '2026-09-29', '2026-10-29', '2026-11-05', InvoiceStatus.PAID, '60.00', '60.00'),
-      invoice('inv-oct', '2026-10-29', '2026-11-29', '2026-12-05', InvoiceStatus.CLOSED, '987.19', '987.19'),
     ];
+    const tx = fakeTx(rows);
 
-    await expect(resolveInvoiceForCharge(fakeTx(rows) as never, purchaseInput(), { invoiceCycle: 'PREVIOUS' }))
-      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: NO_PREVIOUS });
+    const id = await resolveInvoiceForCharge(tx as never, purchaseInput(), { invoiceCycle: 'PREVIOUS' });
+
+    expect(id).toBe('created-2');
+    expect(rows.find((row) => row.id === id)).toMatchObject({
+      periodStart: '2026-10-29', periodEnd: '2026-11-29', dueDate: '2026-12-05',
+      status: InvoiceStatus.CLOSED, closedAt: '2026-12-03T15:00:00.000Z', currency: 'BRL',
+    });
+    expect(rows.find((row) => row.id === id)!.totalAmount.toFixed(2)).toBe('4.00');
+    expect(rows).toHaveLength(2);
+    expect(tx.creditCardInvoice.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('PREVIOUS compares period end against local date in request timeZone', async () => {
+    vi.setSystemTime(new Date('2026-12-02T14:00:00.000Z'));
+    const input = { ...purchaseInput(), closingDay: 3, timeZone: 'Pacific/Kiritimati' };
+    const rows: Row[] = [];
+    const tx = fakeTx(rows);
+
+    const id = await resolveInvoiceForCharge(tx as never, input, { invoiceCycle: 'PREVIOUS' });
+
+    expect(rows.find((row) => row.id === id)).toMatchObject({
+      periodStart: '2026-11-03', periodEnd: '2026-12-03',
+      status: InvoiceStatus.CLOSED, closedAt: '2026-12-02T14:00:00.000Z',
+    });
+  });
+
+  it('PREVIOUS reuses its newly created invoice and increments total on the next charge', async () => {
+    const rows: Row[] = [];
+    const tx = fakeTx(rows);
+
+    const firstId = await resolveInvoiceForCharge(tx as never, purchaseInput(), { invoiceCycle: 'PREVIOUS' });
+    const secondId = await resolveInvoiceForCharge(tx as never, purchaseInput(), { invoiceCycle: 'PREVIOUS' });
+
+    expect(secondId).toBe(firstId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.totalAmount.toFixed(2)).toBe('8.00');
+    expect(tx.creditCardInvoice.create).toHaveBeenCalledTimes(1);
   });
 
   it('PREVIOUS never falls back to an older invoice when the selected cycle is PAID', async () => {
@@ -149,15 +183,25 @@ describe('CURRENT and PREVIOUS on 3 Dec for a 19 Nov purchase (closing 29, due 5
       .rejects.toMatchObject({ code: 'INVOICE_PAID', message: expect.stringContaining('2026-10-29') });
   });
 
-  it('PREVIOUS accepts a CLOSED unpaid invoice in the exact previous calendar cycle', async () => {
-    const rows = [invoice('inv-oct', '2026-10-29', '2026-11-29', '2026-12-05', InvoiceStatus.CLOSED, '987.19')];
+  it.each([InvoiceStatus.OPEN, InvoiceStatus.CLOSED])('PREVIOUS accepts a zero-total unpaid %s invoice', async (status) => {
+    const rows = [invoice('inv-oct', '2026-10-29', '2026-11-29', '2026-12-05', status, '0.00')];
     const tx = fakeTx(rows);
 
     const id = await resolveInvoiceForCharge(tx as never, purchaseInput(), { invoiceCycle: 'PREVIOUS' });
 
     expect(id).toBe('inv-oct');
-    expect(rows[0]!.totalAmount.toFixed(2)).toBe('991.19');
+    expect(rows[0]!.totalAmount.toFixed(2)).toBe('4.00');
     expect(tx.creditCardInvoice.create).not.toHaveBeenCalled();
+  });
+
+  it('PREVIOUS rejects a currency mismatch without changing the invoice', async () => {
+    const rows = [invoice('inv-oct', '2026-10-29', '2026-11-29', '2026-12-05', InvoiceStatus.CLOSED, '0.00', undefined, 'USD')];
+    const tx = fakeTx(rows);
+
+    await expect(resolveInvoiceForCharge(tx as never, purchaseInput(), { invoiceCycle: 'PREVIOUS' }))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Transaction currency must match the invoice currency' });
+    expect(rows[0]!.totalAmount.toFixed(2)).toBe('0.00');
+    expect(tx.creditCardInvoice.update).not.toHaveBeenCalled();
   });
 
   it('PREVIOUS never lands on a paid invoice: with only paid ones it returns a clear error and changes nothing', async () => {
@@ -196,7 +240,8 @@ describe('CURRENT and PREVIOUS on 3 Dec for a 19 Nov purchase (closing 29, due 5
 
     expect(id).toBe('created-3');
     expect(rows.find((row) => row.id === id)).toMatchObject({
-      periodStart: '2026-11-29', periodEnd: '2026-12-29', dueDate: '2027-01-05', status: InvoiceStatus.OPEN,
+      periodStart: '2026-11-29', periodEnd: '2026-12-29', dueDate: '2027-01-05',
+      status: InvoiceStatus.OPEN, closedAt: null,
     });
     expect(rows).toHaveLength(3);
   });

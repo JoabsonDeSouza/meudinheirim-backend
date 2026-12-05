@@ -1,4 +1,4 @@
-import { Prisma } from '../../../generated/prisma/client.js';
+import type { Prisma } from '../../../generated/prisma/client.js';
 import { InvoiceStatus } from '../../../generated/prisma/enums.js';
 import { BadRequestError, InvoicePaidError, NotFoundError } from '../../../shared/errors/index.js';
 import { billingCycleWindow, calculateBillingCycle, civilDateStringAtInstant, previousBillingCycle } from './billing-cycle.js';
@@ -32,8 +32,6 @@ export async function adjustInvoiceTotal(
     data: { totalAmount: { increment: delta } },
   });
 }
-
-const NO_PREVIOUS_INVOICE_MESSAGE = 'Não há fatura anterior em aberto para pagamento/lançamento';
 
 function paidInvoiceMessage(period: { readonly periodStart: string; readonly periodEnd: string; readonly dueDate: string }): string {
   return `Fatura ${period.periodStart} a ${period.periodEnd} (vence ${period.dueDate}) já está paga e não aceita lançamentos`;
@@ -115,11 +113,12 @@ export type InvoiceSelection = { readonly invoiceId: string } | { readonly billi
 function selectedInvoiceCycle(
   input: { readonly closingDay: number | null; readonly dueDay: number | null; readonly timeZone: string },
   selection: 'CURRENT' | 'PREVIOUS',
+  now = new Date(),
 ): ReturnType<typeof calculateBillingCycle> {
-  const now = new Date().toISOString();
+  const instant = now.toISOString();
   return selection === 'CURRENT'
-    ? calculateBillingCycle(now, input.closingDay, input.dueDay, input.timeZone)
-    : previousBillingCycle(now, input.closingDay, input.dueDay, input.timeZone);
+    ? calculateBillingCycle(instant, input.closingDay, input.dueDay, input.timeZone)
+    : previousBillingCycle(instant, input.closingDay, input.dueDay, input.timeZone);
 }
 
 /** Serializes the invoice the charge will use before the card account row is locked (invoice → account order). */
@@ -169,7 +168,7 @@ async function findInvoiceIdForPeriod(tx: Prisma.TransactionClient, cardAccountI
 /**
  * Resolves the invoice for a card charge. `selection` null keeps the automatic cycle rule.
  * CURRENT and PREVIOUS are calendar cycles relative to today in the card time zone, independent of occurredAt.
- * CURRENT creates its cycle if missing. PREVIOUS uses only the immediately preceding existing cycle. PAID blocks.
+ * CURRENT and PREVIOUS create their calendar cycle if missing. Existing OPEN or CLOSED invoices accept charges even at zero balance; PAID blocks.
  * An explicit invoiceId prevails over the date; OPEN and CLOSED unpaid accept.
  * A billingPeriodStart creates that not-yet-created cycle, limited to the current cycle and the next three.
  */
@@ -184,20 +183,17 @@ export async function resolveInvoiceForCharge(
   const amountChange = signedInvoiceAmount(input.amount, input.transactionType);
 
   if ('invoiceCycle' in selection) {
-    const cycle = selectedInvoiceCycle(input, selection.invoiceCycle);
+    const now = new Date();
+    const cycle = selectedInvoiceCycle(input, selection.invoiceCycle, now);
     const periodStart = new Date(`${cycle.periodStart}T00:00:00.000Z`);
+    const localToday = civilDateStringAtInstant(now.toISOString(), input.timeZone);
+    const isCycleClosed = cycle.periodEnd <= localToday;
     const existing = await tx.creditCardInvoice.findUnique({
       where: { cardAccountId_periodStart: { cardAccountId: input.cardAccountId, periodStart } },
-      select: { id: true, status: true, currency: true, totalAmount: true, periodStart: true, periodEnd: true, dueDate: true,
-        payments: { where: { refundedAt: null }, select: { amount: true } } },
+      select: { id: true, status: true, currency: true, periodStart: true, periodEnd: true, dueDate: true },
     });
     if (existing?.status === InvoiceStatus.PAID) {
       throw new InvoicePaidError(paidInvoiceMessage({ periodStart: isoDay(existing.periodStart), periodEnd: isoDay(existing.periodEnd), dueDate: isoDay(existing.dueDate) }));
-    }
-    if (selection.invoiceCycle === 'PREVIOUS') {
-      if (!existing) throw new BadRequestError(NO_PREVIOUS_INVOICE_MESSAGE);
-      const paid = existing.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0));
-      if (!existing.totalAmount.sub(paid).greaterThan(0)) throw new BadRequestError(NO_PREVIOUS_INVOICE_MESSAGE);
     }
     if (existing) {
       if (existing.currency !== input.currency) throw new BadRequestError('Transaction currency must match the invoice currency');
@@ -208,7 +204,9 @@ export async function resolveInvoiceForCharge(
       data: {
         householdId: input.householdId, cardAccountId: input.cardAccountId, periodStart,
         periodEnd: new Date(`${cycle.periodEnd}T00:00:00.000Z`), dueDate: new Date(`${cycle.dueDate}T00:00:00.000Z`),
-        status: InvoiceStatus.OPEN, currency: input.currency, totalAmount: amountChange,
+        status: isCycleClosed ? InvoiceStatus.CLOSED : InvoiceStatus.OPEN,
+        closedAt: isCycleClosed ? now : null,
+        currency: input.currency, totalAmount: amountChange,
       },
       select: { id: true },
     });
