@@ -917,6 +917,7 @@ async function applyBalanceAdjustment(
 
   const categoryName = difference.isPositive() ? CategoryName.OTHER_INCOME : CategoryName.OTHER_EXPENSES;
   const differenceAmount = difference.toNumber();
+  const adjustmentType: Prisma_TransactionType = difference.isPositive() ? 'INCOME' : 'EXPENSE';
 
   const updatedAccount = await tx.account.update({
     where: { id: account.id },
@@ -932,6 +933,7 @@ async function applyBalanceAdjustment(
     data: {
       householdId,
       accountId: account.id,
+      type: adjustmentType,
       categoryName,
       amount: differenceAmount,
       description: reason || 'Balance adjustment',

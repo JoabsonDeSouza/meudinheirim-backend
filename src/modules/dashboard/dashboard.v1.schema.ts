@@ -2,9 +2,18 @@ import { z } from 'zod';
 import { moneyDtoSchema } from '../../shared/money/index.js';
 
 const householdQuerySchema = z.object({ householdId: z.string().uuid().optional() }).strict();
+const timeZoneSchema = z.string().min(1).max(64).refine((value) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}, 'timeZone must be a valid IANA time zone');
 
 export const dashboardOverviewV1QuerySchema = householdQuerySchema.extend({
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be a valid YYYY-MM month'),
+  timeZone: timeZoneSchema.optional(),
 }).strict();
 
 export const dashboardRecentV1QuerySchema = householdQuerySchema;
@@ -14,6 +23,7 @@ export const dashboardCurrencySummaryV1Schema = z.object({
   income: moneyDtoSchema,
   expense: moneyDtoSchema,
   balance: moneyDtoSchema,
+  cumulativeVariation: moneyDtoSchema,
 }).strict();
 
 export const dashboardOverviewV1ResponseSchema = z.object({

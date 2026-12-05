@@ -19,7 +19,7 @@ export async function dashboardV1Routes(app: FastifyInstance): Promise<void> {
 
   app.get('/overview', {
     schema: {
-      description: 'Get reconciled monthly income, expenses, and net balance grouped by currency',
+      description: 'Get monthly income, expenses, net balance, and cumulative variation grouped by account currency. Only non-deleted INCOME/EXPENSE transactions with an account are included because account currency is required; transfers, allocations, and transactions without an account are excluded. Cumulative variation is ledger INCOME minus EXPENSE from baseline zero through the selected cutoff; it is not live account balance. Pass timeZone for local calendar cutoffs; defaults to UTC for compatibility.',
       tags: ['Dashboard'],
       security: [{ bearerAuth: [] }],
       querystring: {
@@ -28,6 +28,7 @@ export async function dashboardV1Routes(app: FastifyInstance): Promise<void> {
         properties: {
           householdId: { type: 'string', format: 'uuid' },
           month: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
+          timeZone: { type: 'string', minLength: 1, maxLength: 64, description: 'IANA time zone used for calendar month boundaries and current-day cutoff; defaults to UTC.' },
         },
         additionalProperties: false,
       },
@@ -39,12 +40,13 @@ export async function dashboardV1Routes(app: FastifyInstance): Promise<void> {
             byCurrency: {
               type: 'array',
               items: {
-                type: 'object', required: ['currency', 'income', 'expense', 'balance'],
+                type: 'object', required: ['currency', 'income', 'expense', 'balance', 'cumulativeVariation'],
                 properties: {
                   currency: { type: 'string', enum: ['BRL', 'USD'] },
                   income: moneySchema,
                   expense: moneySchema,
                   balance: moneySchema,
+                  cumulativeVariation: { ...moneySchema, description: 'Variação acumulada by attached account currency: non-deleted INCOME minus EXPENSE from ledger baseline zero through selected cutoff; excludes transfers, allocations, and entries without an account.' },
                 }, additionalProperties: false,
               },
             },
