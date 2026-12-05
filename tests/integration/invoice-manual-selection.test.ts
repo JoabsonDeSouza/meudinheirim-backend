@@ -165,7 +165,7 @@ describe('manual invoice selection on card charges', () => {
     expect(await invoiceTotal(previousInvoiceId)).toBe('70.00');
   });
 
-  it('creates no invoice for PREVIOUS without a closed unpaid cycle, and names the paid CURRENT period', async () => {
+  it('creates the missing PREVIOUS cycle as CLOSED and names the paid CURRENT period', async () => {
     const window = await cycles();
     const previous = await previousCycle(new Date().toISOString());
     const emptyCardId = await createCard('Selection previous empty card');
@@ -174,9 +174,16 @@ describe('manual invoice selection on card charges', () => {
       occurredAt: noonOf(window[0]!.periodStart),
       clientMutationId: '7c2eeb2f-5c6e-4fc3-ae4b-000000000015',
     });
-    expect(empty.statusCode).toBe(400);
-    expect(empty.json().error.message).toBe('Não há fatura anterior em aberto para pagamento/lançamento');
-    expect(await prisma.creditCardInvoice.count({ where: { cardAccountId: emptyCardId } })).toBe(0);
+    expect(empty.statusCode).toBe(201);
+    expect(empty.json()).toMatchObject({
+      invoicePeriod: { periodStart: previous.periodStart, periodEnd: previous.periodEnd, dueDate: previous.dueDate, status: 'CLOSED' },
+    });
+    const created = await prisma.creditCardInvoice.findUniqueOrThrow({
+      where: { cardAccountId_periodStart: { cardAccountId: emptyCardId, periodStart: new Date(`${previous.periodStart}T00:00:00.000Z`) } },
+    });
+    expect(created.closedAt).not.toBeNull();
+    expect(created.totalAmount.toFixed(2)).toBe('50.00');
+    expect(await prisma.creditCardInvoice.count({ where: { cardAccountId: emptyCardId } })).toBe(1);
 
     const paidPreviousCardId = await createCard('Selection previous paid card');
     const paidPreviousId = await createInvoice(paidPreviousCardId, previous, 'PAID', '100.00');
