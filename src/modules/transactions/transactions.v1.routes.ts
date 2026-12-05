@@ -143,7 +143,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
 
   app.post('/', {
     schema: {
-      description: 'Create an income or expense transaction. For card purchases, invoiceCycle CURRENT is the cycle containing today in timeZone, independent of occurredAt; it is created if missing. PREVIOUS is the immediately preceding calendar cycle and must already have an unpaid invoice; it is never created. Existing OPEN or CLOSED unpaid invoices accept retroactive purchases; PAID invoices are never chosen and return 400 INVOICE_PAID naming the period. PREVIOUS with no invoice or no outstanding balance returns 400 BAD_REQUEST. The server picks the invoice; the 201 response includes invoiceId and invoicePeriod.',
+      description: 'Create an income or expense transaction. For card purchases, invoiceCycle CURRENT is the cycle containing today in timeZone and PREVIOUS is the immediately preceding calendar cycle, independent of occurredAt. Either cycle is created if missing; created cycles are CLOSED with closedAt when periodEnd has passed in timeZone, otherwise OPEN. Existing OPEN or CLOSED invoices accept retroactive purchases even at zero total. PAID invoices are never chosen and return 400 INVOICE_PAID naming the period. The server picks the invoice; the 201 response includes invoiceId and invoicePeriod.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       body: {
@@ -168,7 +168,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
           timeZone: { type: 'string', maxLength: 64 },
           note: { type: 'string', maxLength: 1000 },
           paid: { type: 'boolean' },
-          invoiceCycle: { type: 'string', enum: ['CURRENT', 'PREVIOUS'], description: 'Card only: CURRENT = cycle containing today in timeZone, independent of occurredAt (created if missing); PREVIOUS = immediately preceding calendar cycle, only when an unpaid invoice already exists. OPEN and CLOSED unpaid invoices accept charges; PAID returns INVOICE_PAID. The server picks the invoice; no ids or dates are needed' },
+          invoiceCycle: { type: 'string', enum: ['CURRENT', 'PREVIOUS'], description: 'Card only: CURRENT = cycle containing today in timeZone; PREVIOUS = immediately preceding calendar cycle. Both are independent of occurredAt and created if missing; created invoice is CLOSED when periodEnd has passed in timeZone, otherwise OPEN. Existing OPEN/CLOSED invoices accept charges even at zero total; PAID returns INVOICE_PAID. Currency must match. The server picks the invoice; no ids or dates are needed' },
           invoiceId: { type: ['string', 'null'], format: 'uuid', description: 'Legacy card-only selector; cannot be combined with invoiceCycle or billingPeriodStart' },
           billingPeriodStart: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Legacy card-only selector for a not-yet-created cycle; cannot be combined with invoiceCycle or invoiceId' },
         },
@@ -206,7 +206,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
           accountId: { type: 'string', format: 'uuid' },
           occurredAt: { type: 'string', format: 'date-time' },
           timeZone: { type: 'string', minLength: 1, maxLength: 64 },
-          invoiceCycle: { type: 'string', enum: ['CURRENT', 'PREVIOUS'], description: 'INSTALLMENTS only; CURRENT/PREVIOUS use the calendar cycles containing today / immediately before it, independent of the first occurrence date. Applies to the first installment only; later installments follow each occurrence date.' },
+          invoiceCycle: { type: 'string', enum: ['CURRENT', 'PREVIOUS'], description: 'INSTALLMENTS only; CURRENT/PREVIOUS use the calendar cycles containing today / immediately before it, independent of the first occurrence date. The selected cycle is created if missing (CLOSED when periodEnd has passed in timeZone, otherwise OPEN). Applies to the first installment only; later installments follow each occurrence date.' },
           note: { type: 'string', maxLength: 255 },
           paid: { type: 'boolean', default: true },
           plan: {
