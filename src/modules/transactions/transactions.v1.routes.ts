@@ -143,7 +143,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
 
   app.post('/', {
     schema: {
-      description: 'Create an income or expense transaction. For card purchases, invoiceCycle CURRENT is the cycle containing today in timeZone and PREVIOUS is the immediately preceding calendar cycle, independent of occurredAt. Either cycle is created if missing; created cycles are CLOSED with closedAt when periodEnd has passed in timeZone, otherwise OPEN. Existing OPEN or CLOSED invoices accept retroactive purchases even at zero total. PAID invoices are never chosen and return 400 INVOICE_PAID naming the period. The server picks the invoice; the 201 response includes invoiceId and invoicePeriod.',
+      description: 'Create an income or expense transaction. For card purchases, invoiceCycle CURRENT is the cycle containing today in timeZone and PREVIOUS is the immediately preceding calendar cycle, independent of occurredAt. Either cycle is created if missing; created cycles are CLOSED with closedAt when periodEnd has passed in timeZone, otherwise OPEN. OPEN invoices accept purchases even at zero total; CLOSED unpaid invoices accept retroactive purchases even at zero total. PAID invoices are never chosen and return 400 INVOICE_PAID naming the period. The server picks the invoice; the 201 response includes invoiceId and invoicePeriod.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       body: {
