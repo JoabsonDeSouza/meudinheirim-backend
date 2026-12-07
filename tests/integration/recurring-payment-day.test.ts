@@ -253,4 +253,34 @@ describe('recurring payment is dated by the payment day', () => {
     expect(decemberAfter.expense.toFixed(2)).toBe(decemberBefore.expense.toFixed(2));
     expect(januaryAfter.expense.minus(januaryBefore.expense).toFixed(2)).toBe('10.00');
   });
+
+  it('keeps the due date as the date of a card occurrence, while a bank occurrence follows the payment day', async () => {
+    vi.setSystemTime(new Date('2026-12-03T15:00:00.000Z'));
+    const card = await prisma.account.create({
+      data: {
+        householdId, name: 'Payday card', type: 'CREDIT', currency: 'BRL',
+        balance: new Prisma.Decimal('0.00'), totalBalance: new Prisma.Decimal('0.00'), availableBalance: new Prisma.Decimal('0.00'),
+        creditLimit: new Prisma.Decimal('500.00'), totalLimit: new Prisma.Decimal('500.00'), availableLimit: new Prisma.Decimal('500.00'),
+        dueDay: 15, closingDay: 5,
+      },
+    });
+    const cardBill = await prisma.recurringTransaction.create({
+      data: {
+        householdId, accountId: card.id, categoryName: 'FOOD', amount: new Prisma.Decimal('10.00'),
+        frequency: 'MONTHLY', recurrenceMode: 'ONCE', occurrencesLimit: 1, anchorDay: 9,
+        effectiveFromDate: day('2026-12-09'), startDate: day('2026-12-09'), nextRunAt: day('2026-12-09'), timeZone: TZ,
+      },
+    });
+    const cardResponse = await pay(cardBill.id, '2026-12-09', uuid(9));
+    expect(cardResponse.statusCode).toBe(200);
+    const cardTransaction = await transactionFor((cardResponse.json() as { transactionId: string }).transactionId);
+    expect(cardTransaction.date.toISOString().slice(0, 10)).toBe('2026-12-09');
+    expect(cardTransaction.occurredAt.toISOString()).toBe('2026-12-09T12:00:00.000Z');
+
+    const bankBill = await createMonthlyBill('2026-12-09');
+    const bankResponse = await pay(bankBill.id, '2026-12-09', uuid(10));
+    expect(bankResponse.statusCode).toBe(200);
+    const bankTransaction = await transactionFor((bankResponse.json() as { transactionId: string }).transactionId);
+    expect(bankTransaction.date.toISOString().slice(0, 10)).toBe('2026-12-03');
+  });
 });
