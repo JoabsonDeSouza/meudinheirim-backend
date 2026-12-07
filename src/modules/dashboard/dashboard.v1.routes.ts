@@ -19,7 +19,7 @@ export async function dashboardV1Routes(app: FastifyInstance): Promise<void> {
 
   app.get('/overview', {
     schema: {
-      description: 'Get monthly income, expenses, net balance, and cumulative variation grouped by account currency. Only non-deleted INCOME/EXPENSE transactions with an account are included because account currency is required; transfers, allocations, and transactions without an account are excluded. Cumulative variation is ledger INCOME minus EXPENSE from baseline zero through the selected cutoff; it is not live account balance. Pass timeZone for local calendar cutoffs; defaults to UTC for compatibility.',
+      description: 'Get the monthly overview grouped by account currency. Only paid, non-deleted bank-account INCOME/EXPENSE movements and card invoice payments are realized. A card invoice payment (TRANSFER from a bank account to a credit card) is the bank outflow; a refund is an inflow. Movements are dated by payment day (paidAt, else date). Card purchases are informational (cardPurchases) until their invoice is paid and are never outflows. cumulativeVariation is the realized balance (saldo atual) from the ledger start through the end of the selected month. projectedBalance = cumulativeVariation − pendingRecurring (unpaid recurring bills of the month) − openInvoicesDue (unpaid card invoices due in the month). Negative amounts count as outflows. Transfers between bank accounts and entries without an account are excluded. Pass timeZone for local payment-day boundaries; defaults to UTC.',
       tags: ['Dashboard'],
       security: [{ bearerAuth: [] }],
       querystring: {
@@ -28,7 +28,7 @@ export async function dashboardV1Routes(app: FastifyInstance): Promise<void> {
         properties: {
           householdId: { type: 'string', format: 'uuid' },
           month: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
-          timeZone: { type: 'string', minLength: 1, maxLength: 64, description: 'IANA time zone used for calendar month boundaries and current-day cutoff; defaults to UTC.' },
+          timeZone: { type: 'string', minLength: 1, maxLength: 64, description: 'IANA time zone used to date paid movements by payment day; defaults to UTC.' },
         },
         additionalProperties: false,
       },
@@ -40,13 +40,17 @@ export async function dashboardV1Routes(app: FastifyInstance): Promise<void> {
             byCurrency: {
               type: 'array',
               items: {
-                type: 'object', required: ['currency', 'income', 'expense', 'balance', 'cumulativeVariation'],
+                type: 'object', required: ['currency', 'income', 'expense', 'balance', 'cumulativeVariation', 'projectedBalance', 'pendingRecurring', 'openInvoicesDue', 'cardPurchases'],
                 properties: {
                   currency: { type: 'string', enum: ['BRL', 'USD'] },
-                  income: moneySchema,
-                  expense: moneySchema,
-                  balance: moneySchema,
-                  cumulativeVariation: { ...moneySchema, description: 'Variação acumulada by attached account currency: non-deleted INCOME minus EXPENSE from ledger baseline zero through selected cutoff; excludes transfers, allocations, and entries without an account.' },
+                  income: { ...moneySchema, description: 'Realized inflows dated in the month (paid, by payment day).' },
+                  expense: { ...moneySchema, description: 'Realized outflows dated in the month: paid bank expenses and card invoice payments.' },
+                  balance: { ...moneySchema, description: 'income minus expense for the month (realized).' },
+                  cumulativeVariation: { ...moneySchema, description: 'Saldo atual: realized balance from the ledger start through the end of the selected month, per account currency. The name is kept for compatibility.' },
+                  projectedBalance: { ...moneySchema, description: 'Previsto: cumulativeVariation minus pendingRecurring minus openInvoicesDue.' },
+                  pendingRecurring: { ...moneySchema, description: 'Unpaid recurring bills of the month (due through the month end). Not carried into the next month.' },
+                  openInvoicesDue: { ...moneySchema, description: 'Unpaid card invoices (outstanding amount) whose due date falls in the month.' },
+                  cardPurchases: { ...moneySchema, description: 'Informational: card purchases of the month whose invoice is not paid yet. Not an outflow; counted when the invoice is paid.' },
                 }, additionalProperties: false,
               },
             },

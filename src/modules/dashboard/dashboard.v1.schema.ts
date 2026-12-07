@@ -24,6 +24,10 @@ export const dashboardCurrencySummaryV1Schema = z.object({
   expense: moneyDtoSchema,
   balance: moneyDtoSchema,
   cumulativeVariation: moneyDtoSchema,
+  projectedBalance: moneyDtoSchema,
+  pendingRecurring: moneyDtoSchema,
+  openInvoicesDue: moneyDtoSchema,
+  cardPurchases: moneyDtoSchema,
 }).strict();
 
 export const dashboardOverviewV1ResponseSchema = z.object({

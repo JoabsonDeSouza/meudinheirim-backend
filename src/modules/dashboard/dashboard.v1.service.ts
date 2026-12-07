@@ -1,8 +1,16 @@
 import { Prisma } from '../../generated/prisma/client.js';
-import { CategoryName, TransactionType } from '../../generated/prisma/enums.js';
+import { InvoiceStatus, TransactionType } from '../../generated/prisma/enums.js';
 import { BadRequestError } from '../../shared/errors/index.js';
 import { decimalToMinorUnits, type Currency } from '../../shared/money/index.js';
 import { prisma } from '../../shared/db/prisma.js';
+import { listRecurringOccurrencesV1 } from '../recurring-transactions/recurring.v1.service.js';
+import {
+  civilDayInZone,
+  civilDayUtc,
+  monthDayBounds,
+  summarizeDashboardMonth,
+  type LedgerEntry,
+} from './dashboard.balance.v1.js';
 import type {
   DashboardOverviewV1Query,
   DashboardOverviewV1Response,
@@ -15,140 +23,156 @@ function supportedCurrency(value: string): Currency {
   return value;
 }
 
-function localDateParts(instant: Date, timeZone: string): { year: number; month: number; day: number } {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(instant);
-  const read = (type: Intl.DateTimeFormatPartTypes): number => {
-    const value = parts.find((part) => part.type === type)?.value;
-    if (value === undefined) throw new BadRequestError('Could not resolve local dashboard date');
-    return Number(value);
-  };
-  return { year: read('year'), month: read('month'), day: read('day') };
+function addTo(map: Map<Currency, Prisma.Decimal>, currency: Currency, amount: Prisma.Decimal): void {
+  map.set(currency, (map.get(currency) ?? new Prisma.Decimal(0)).add(amount));
 }
 
-function monthRange(month: string): { start: Date; endExclusive: Date } {
-  const [year, monthNumber] = month.split('-').map(Number);
-  return {
-    start: new Date(Date.UTC(year!, monthNumber! - 1, 1)),
-    endExclusive: new Date(Date.UTC(year!, monthNumber!, 1)),
-  };
+function money(amount: Prisma.Decimal, currency: Currency): { minorUnits: number; currency: Currency } {
+  return { minorUnits: decimalToMinorUnits(amount, currency), currency };
 }
 
-function cumulativeCutoff(month: string, timeZone: string, now: Date): Date {
-  const selected = monthRange(month);
-  const today = localDateParts(now, timeZone);
-  const currentMonth = `${today.year}-${String(today.month).padStart(2, '0')}`;
-  if (month !== currentMonth) return selected.endExclusive;
-  // Transaction.date is a civil PostgreSQL DATE; keep bounds at UTC midnight.
-  return new Date(Date.UTC(today.year, today.month - 1, today.day + 1));
+/** Paid movements are dated by payment day (paidAt, in the request time zone); the due date is only a fallback. */
+function realizedDay(row: { paidAt: Date | null; date: Date }, timeZone: string): string {
+  return row.paidAt ? civilDayInZone(row.paidAt, timeZone) : civilDayUtc(row.date);
 }
 
+/**
+ * Monthly overview per account currency.
+ * - Saldo atual (`cumulativeVariation`): realized balance from the ledger start through the end of the month.
+ *   Only paid bank-account movements count; an invoice payment (bank → card TRANSFER) is the outflow.
+ * - Previsto (`projectedBalance`): saldo atual − unpaid recurring bills of the month − unpaid card invoices due in the month.
+ * - Card purchases are informational until their invoice is paid; they are never counted as outflows.
+ */
 export async function getDashboardOverviewV1(
   query: DashboardOverviewV1Query,
   householdId: string,
 ): Promise<DashboardOverviewV1Response> {
   const timeZone = query.timeZone ?? 'UTC';
-  const { start } = monthRange(query.month);
-  const cutoffEndExclusive = cumulativeCutoff(query.month, timeZone, new Date());
-  const [accounts, transactions, cumulativeGroups] = await Promise.all([
-    prisma.account.findMany({ where: { householdId }, select: { id: true, currency: true } }),
+  const bounds = monthDayBounds(query.month);
+  const [accounts, rows, invoices, recurring] = await Promise.all([
+    prisma.account.findMany({ where: { householdId }, select: { currency: true } }),
     prisma.transaction.findMany({
       where: {
         householdId,
         deletedAt: null,
-        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
-        accountId: { not: null },
-        date: { gte: start, lt: cutoffEndExclusive },
+        OR: [
+          { type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] }, accountId: { not: null } },
+          { type: TransactionType.TRANSFER, invoiceId: { not: null } },
+        ],
       },
-      include: { account: { select: { currency: true } } },
+      select: {
+        type: true,
+        amount: true,
+        paid: true,
+        paidAt: true,
+        date: true,
+        invoiceId: true,
+        account: { select: { currency: true, type: true } },
+        fromAccount: { select: { currency: true, type: true } },
+        toAccount: { select: { currency: true, type: true } },
+        invoice: { select: { status: true } },
+      },
     }),
-    prisma.transaction.groupBy({
-      by: ['accountId', 'type', 'categoryName', 'amount'],
+    prisma.creditCardInvoice.findMany({
       where: {
         householdId,
-        deletedAt: null,
-        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
-        accountId: { not: null },
-        date: { lt: cutoffEndExclusive },
+        dueDate: { gte: new Date(`${bounds.start}T00:00:00.000Z`), lt: new Date(`${bounds.endExclusive}T00:00:00.000Z`) },
       },
-      _count: { _all: true },
+      select: {
+        currency: true,
+        status: true,
+        totalAmount: true,
+        payments: { where: { refundedAt: null }, select: { amount: true } },
+      },
     }),
+    listRecurringOccurrencesV1(householdId, bounds.start, bounds.lastDay),
   ]);
 
-  const totals = new Map<Currency, {
-    income: Prisma.Decimal;
-    expense: Prisma.Decimal;
-    cumulativeIncome: Prisma.Decimal;
-    cumulativeExpense: Prisma.Decimal;
-  }>();
-  const currenciesByAccount = new Map(accounts.map((account) => [account.id, supportedCurrency(account.currency)]));
-  for (const account of accounts) {
-    const currency = supportedCurrency(account.currency);
-    if (!totals.has(currency)) totals.set(currency, {
-      income: new Prisma.Decimal(0),
-      expense: new Prisma.Decimal(0),
-      cumulativeIncome: new Prisma.Decimal(0),
-      cumulativeExpense: new Prisma.Decimal(0),
+  const entries: LedgerEntry[] = [];
+  for (const row of rows) {
+    if (row.type === TransactionType.TRANSFER) {
+      // Card invoice payment (bank → card) is the bank outflow; a refund (card → bank) is an inflow.
+      if (!row.paid || !row.fromAccount || !row.toAccount) continue;
+      const fromCard = row.fromAccount.type === 'CREDIT';
+      const toCard = row.toAccount.type === 'CREDIT';
+      if (fromCard === toCard) continue;
+      if (!fromCard) {
+        entries.push({
+          kind: 'realized',
+          currency: supportedCurrency(row.fromAccount.currency),
+          direction: 'out',
+          amount: row.amount.abs(),
+          day: realizedDay(row, timeZone),
+        });
+      } else {
+        entries.push({
+          kind: 'realized',
+          currency: supportedCurrency(row.toAccount.currency),
+          direction: 'in',
+          amount: row.amount.abs(),
+          day: realizedDay(row, timeZone),
+        });
+      }
+      continue;
+    }
+    if (!row.account) continue;
+    const currency = supportedCurrency(row.account.currency);
+    if (row.account.type === 'CREDIT') {
+      // Card purchase: informational until its invoice is paid.
+      if (row.type === TransactionType.EXPENSE && row.invoiceId !== null && row.invoice?.status !== InvoiceStatus.PAID) {
+        entries.push({ kind: 'card_purchase', currency, amount: row.amount.abs(), day: civilDayUtc(row.date) });
+      }
+      continue;
+    }
+    if (!row.paid) continue;
+    // Negative amounts count as outflows whatever their type (legacy negative adjustments).
+    const outflow = row.type === TransactionType.EXPENSE || row.amount.isNegative();
+    entries.push({
+      kind: 'realized',
+      currency,
+      direction: outflow ? 'out' : 'in',
+      amount: row.amount.abs(),
+      day: realizedDay(row, timeZone),
     });
   }
-  for (const transaction of transactions) {
-    if (!transaction.account) throw new BadRequestError('Dashboard transaction is missing its account');
-    const currency = supportedCurrency(transaction.account.currency);
-    const total = totals.get(currency) ?? {
-      income: new Prisma.Decimal(0),
-      expense: new Prisma.Decimal(0),
-      cumulativeIncome: new Prisma.Decimal(0),
-      cumulativeExpense: new Prisma.Decimal(0),
-    };
-    const isLegacyNegativeAdjustment = transaction.type === TransactionType.INCOME
-      && transaction.categoryName === CategoryName.OTHER_EXPENSES
-      && transaction.amount.isNegative();
-    if (transaction.type === TransactionType.INCOME && !isLegacyNegativeAdjustment) {
-      total.income = total.income.add(transaction.amount.abs());
-    }
-    if (transaction.type === TransactionType.EXPENSE || isLegacyNegativeAdjustment) {
-      total.expense = total.expense.add(transaction.amount.abs());
-    }
-    totals.set(currency, total);
+
+  const openInvoicesDue = new Map<Currency, Prisma.Decimal>();
+  for (const invoice of invoices) {
+    if (invoice.status === InvoiceStatus.PAID) continue;
+    const paid = invoice.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0));
+    const outstanding = invoice.totalAmount.sub(paid);
+    if (outstanding.greaterThan(0)) addTo(openInvoicesDue, supportedCurrency(invoice.currency), outstanding);
   }
 
-  for (const group of cumulativeGroups) {
-    if (!group.accountId) throw new BadRequestError('Dashboard transaction is missing its account');
-    const currency = currenciesByAccount.get(group.accountId);
-    if (!currency) throw new BadRequestError('Dashboard transaction account was not found');
-    const total = totals.get(currency) ?? {
-      income: new Prisma.Decimal(0),
-      expense: new Prisma.Decimal(0),
-      cumulativeIncome: new Prisma.Decimal(0),
-      cumulativeExpense: new Prisma.Decimal(0),
-    };
-    const amount = group.amount.abs().mul(group._count._all);
-    const isLegacyNegativeAdjustment = group.type === TransactionType.INCOME
-      && group.categoryName === CategoryName.OTHER_EXPENSES
-      && group.amount.isNegative();
-    if (group.type === TransactionType.EXPENSE || isLegacyNegativeAdjustment) {
-      total.cumulativeExpense = total.cumulativeExpense.add(amount);
-    } else {
-      total.cumulativeIncome = total.cumulativeIncome.add(amount);
-    }
-    totals.set(currency, total);
+  const pendingRecurring = new Map<Currency, Prisma.Decimal>();
+  for (const entry of recurring.totalsByCurrency) {
+    const currency = supportedCurrency(String(entry.currency));
+    // remainingMinorUnits is in minor units; convert to a decimal amount.
+    addTo(pendingRecurring, currency, new Prisma.Decimal(Number(entry.remainingMinorUnits)).div(100));
   }
 
-  const byCurrency = [...totals.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([currency, total]) => ({
-    currency,
-    income: { minorUnits: decimalToMinorUnits(total.income, currency), currency },
-    expense: { minorUnits: decimalToMinorUnits(total.expense, currency), currency },
-    balance: { minorUnits: decimalToMinorUnits(total.income.sub(total.expense), currency), currency },
-    cumulativeVariation: {
-      minorUnits: decimalToMinorUnits(total.cumulativeIncome.sub(total.cumulativeExpense), currency),
-      currency,
-    },
-  }));
-  return { month: query.month, byCurrency };
+  const currencies = [...new Set<Currency>([
+    ...accounts.map((account) => supportedCurrency(account.currency)),
+    ...entries.map((entry) => entry.currency),
+    ...pendingRecurring.keys(),
+    ...openInvoicesDue.keys(),
+  ])].sort((left, right) => left.localeCompare(right));
+
+  const totals = summarizeDashboardMonth({ bounds, currencies, entries, pendingRecurring, openInvoicesDue });
+  return {
+    month: query.month,
+    byCurrency: totals.map((total) => ({
+      currency: total.currency,
+      income: money(total.income, total.currency),
+      expense: money(total.expense, total.currency),
+      balance: money(total.income.sub(total.expense), total.currency),
+      cumulativeVariation: money(total.currentBalance, total.currency),
+      projectedBalance: money(total.projectedBalance, total.currency),
+      pendingRecurring: money(total.pendingRecurring, total.currency),
+      openInvoicesDue: money(total.openInvoicesDue, total.currency),
+      cardPurchases: money(total.cardPurchases, total.currency),
+    })),
+  };
 }
 
 export async function getDashboardRecentTransactionsV1(
