@@ -119,6 +119,10 @@ describe('V1 dashboard', () => {
           expense: { minorUnits: 1200, currency: 'BRL' },
           balance: { minorUnits: 8800, currency: 'BRL' },
           cumulativeVariation: { minorUnits: 8800, currency: 'BRL' },
+          projectedBalance: { minorUnits: 8800, currency: 'BRL' },
+          pendingRecurring: { minorUnits: 0, currency: 'BRL' },
+          openInvoicesDue: { minorUnits: 0, currency: 'BRL' },
+          cardPurchases: { minorUnits: 0, currency: 'BRL' },
         },
         {
           currency: 'USD',
@@ -126,6 +130,10 @@ describe('V1 dashboard', () => {
           expense: { minorUnits: 2500, currency: 'USD' },
           balance: { minorUnits: -2500, currency: 'USD' },
           cumulativeVariation: { minorUnits: -2500, currency: 'USD' },
+          projectedBalance: { minorUnits: -2500, currency: 'USD' },
+          pendingRecurring: { minorUnits: 0, currency: 'USD' },
+          openInvoicesDue: { minorUnits: 0, currency: 'USD' },
+          cardPurchases: { minorUnits: 0, currency: 'USD' },
         },
       ],
     });
@@ -152,8 +160,8 @@ describe('V1 dashboard', () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().byCurrency).toEqual([
-      { currency: 'BRL', income: { minorUnits: 0, currency: 'BRL' }, expense: { minorUnits: 0, currency: 'BRL' }, balance: { minorUnits: 0, currency: 'BRL' }, cumulativeVariation: { minorUnits: 0, currency: 'BRL' } },
-      { currency: 'USD', income: { minorUnits: 0, currency: 'USD' }, expense: { minorUnits: 0, currency: 'USD' }, balance: { minorUnits: 0, currency: 'USD' }, cumulativeVariation: { minorUnits: 0, currency: 'USD' } },
+      { currency: 'BRL', income: { minorUnits: 0, currency: 'BRL' }, expense: { minorUnits: 0, currency: 'BRL' }, balance: { minorUnits: 0, currency: 'BRL' }, cumulativeVariation: { minorUnits: 0, currency: 'BRL' }, projectedBalance: { minorUnits: 0, currency: 'BRL' }, pendingRecurring: { minorUnits: 0, currency: 'BRL' }, openInvoicesDue: { minorUnits: 0, currency: 'BRL' }, cardPurchases: { minorUnits: 0, currency: 'BRL' } },
+      { currency: 'USD', income: { minorUnits: 0, currency: 'USD' }, expense: { minorUnits: 0, currency: 'USD' }, balance: { minorUnits: 0, currency: 'USD' }, cumulativeVariation: { minorUnits: 0, currency: 'USD' }, projectedBalance: { minorUnits: 0, currency: 'USD' }, pendingRecurring: { minorUnits: 0, currency: 'USD' }, openInvoicesDue: { minorUnits: 0, currency: 'USD' }, cardPurchases: { minorUnits: 0, currency: 'USD' } },
     ]);
   });
 
