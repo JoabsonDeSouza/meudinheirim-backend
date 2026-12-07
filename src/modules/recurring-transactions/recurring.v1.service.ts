@@ -582,6 +582,9 @@ export async function payRecurringOccurrenceV1(
   const targetAccount = await prisma.account.findFirst({ where: { id: targetAccountId, householdId, isActive: true } });
   if (!targetAccount) throw new NotFoundError('Active account');
   if (currency(targetAccount.currency) !== accountCurrency) throw new BadRequestError('Occurrence account currency must match the recurring schedule');
+  // A payment is dated by the day it happens, in the schedule's time zone. The due date stays on
+  // recurring_occurrences and drives pending/overdue status; it no longer decides the transaction date.
+  const paymentInstant = new Date();
   if (existingTransaction) {
     let updated: Awaited<ReturnType<typeof updateTransactionV1>>;
     try {
@@ -594,6 +597,8 @@ export async function payRecurringOccurrenceV1(
           expectedVersion: existingTransaction.version,
           ...(targetAccountId !== existingTransaction.accountId ? { accountId: targetAccountId } : {}),
           amount: input.amount,
+          occurredAt: paymentInstant.toISOString(),
+          timeZone: rule.timeZone,
           paid: true,
         }),
         { allowOccurrenceAccountChange: true },
@@ -613,13 +618,13 @@ export async function payRecurringOccurrenceV1(
       amount: input.amount,
       categoryCode: rule.categoryName,
       accountId: targetAccountId,
-      occurredAt: `${occurrenceDate}T00:00:00.000Z`,
+      occurredAt: paymentInstant.toISOString(),
       timeZone: rule.timeZone,
       paid: true,
     }),
     householdId,
     userId,
-    { recurringTransactionId: recurringId, occurrenceDate: paidDate },
+    { recurringTransactionId: recurringId, occurrenceDate: paidDate, transactionDate: 'PAYMENT' },
   );
   const paidAt = await prisma.transaction.findUniqueOrThrow({ where: { id: created.id }, select: { paidAt: true } });
   return { recurringTransactionId: recurringId, date: occurrenceDate, transactionId: created.id, accountId: created.accountId!, status: 'PAID', paidAt: paidAt.paidAt?.toISOString() ?? null, amount: input.amount, replayed: false };

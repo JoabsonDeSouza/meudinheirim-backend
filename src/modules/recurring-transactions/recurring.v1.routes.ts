@@ -220,7 +220,7 @@ export async function recurringV1Routes(app: FastifyInstance): Promise<void> {
 
   app.post('/:recurringId/occurrences/:occurrenceDate/pay', {
     schema: {
-      description: 'Record payment for a due occurrence and create/update its expense transaction atomically and idempotently',
+      description: 'Record payment for a due occurrence and create/update its expense transaction atomically and idempotently. The transaction is dated by the payment instant in the schedule time zone (occurredAt/date = payment day). The occurrenceDate path parameter is the due date: it identifies the occurrence and drives pending/overdue status, not the transaction date.',
       tags: ['Recurring Transactions'], security: [{ bearerAuth: [] }],
       params: { type: 'object', required: ['recurringId', 'occurrenceDate'], properties: {
         recurringId: { type: 'string', format: 'uuid' }, occurrenceDate: { type: 'string', format: 'date' },

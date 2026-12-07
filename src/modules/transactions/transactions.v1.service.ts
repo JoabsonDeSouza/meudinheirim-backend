@@ -210,11 +210,23 @@ function toDto(row: {
   };
 }
 
+/**
+ * Link from a transaction to a recurring occurrence (identified by its due date).
+ * - OCCURRENCE (default): the transaction is dated on the occurrence date.
+ * - PAYMENT: a payment is dated by its own instant/day; the due date stays only as the link.
+ */
+export type RecurringOccurrenceLink = {
+  recurringTransactionId: string;
+  occurrenceDate: Date;
+  dateBasis?: 'UTC' | 'TIME_ZONE';
+  transactionDate?: 'OCCURRENCE' | 'PAYMENT';
+};
+
 export async function createTransactionV1(
   input: CreateTransactionV1Input,
   householdId: string,
   userId: string,
-  recurringOccurrence?: { recurringTransactionId: string; occurrenceDate: Date; dateBasis?: 'UTC' | 'TIME_ZONE' },
+  recurringOccurrence?: RecurringOccurrenceLink,
 ): Promise<TransactionV1Dto> {
   const identity = {
     userId,
@@ -234,7 +246,7 @@ export async function createTransactionV1WithTx(
   tx: Prisma.TransactionClient,
   input: CreateTransactionV1Input,
   householdId: string,
-  recurringOccurrence?: { recurringTransactionId: string; occurrenceDate: Date; dateBasis?: 'UTC' | 'TIME_ZONE' },
+  recurringOccurrence?: RecurringOccurrenceLink,
   installment?: { installmentId: string; installmentNumber: number; totalInstallments: number; installmentTotalAmount: Prisma.Decimal },
 ): Promise<TransactionV1Dto> {
   const type = kindToPrismaType(input.kind);
@@ -243,14 +255,17 @@ export async function createTransactionV1WithTx(
   const occurredAt = new Date(input.occurredAt);
 
   if (recurringOccurrence) {
-    const occurrenceDateKey = recurringOccurrence.dateBasis === 'TIME_ZONE'
-      ? civilDateStringAtInstant(input.occurredAt, input.timeZone)
-      : civilDate(input.occurredAt).toISOString().slice(0, 10);
     const linkedDateKey = recurringOccurrence.occurrenceDate.toISOString().slice(0, 10);
-    if (occurrenceDateKey !== linkedDateKey) {
-      throw new BadRequestError('Transaction date must match its recurring occurrence date');
+    if (recurringOccurrence.transactionDate !== 'PAYMENT') {
+      const occurrenceDateKey = recurringOccurrence.dateBasis === 'TIME_ZONE'
+        ? civilDateStringAtInstant(input.occurredAt, input.timeZone)
+        : civilDate(input.occurredAt).toISOString().slice(0, 10);
+      if (occurrenceDateKey !== linkedDateKey) {
+        throw new BadRequestError('Transaction date must match its recurring occurrence date');
+      }
     }
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recurring-occurrence:${recurringOccurrence.recurringTransactionId}:${occurrenceDateKey}`}))`;
+    // The lock is taken on the occurrence (due date), the same key the cron uses.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recurring-occurrence:${recurringOccurrence.recurringTransactionId}:${linkedDateKey}`}))`;
     await tx.$executeRaw`SELECT id FROM recurring_transactions WHERE id = ${recurringOccurrence.recurringTransactionId}::uuid AND household_id = ${householdId}::uuid FOR UPDATE`;
     const recurring = await tx.recurringTransaction.findFirst({
       where: { id: recurringOccurrence.recurringTransactionId, householdId },
