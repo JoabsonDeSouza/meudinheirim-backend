@@ -9,6 +9,7 @@ import {
   civilDayUtc,
   monthDayBounds,
   summarizeDashboardMonth,
+  type CurrencyMonthTotals,
   type LedgerEntry,
 } from './dashboard.balance.v1.js';
 import type {
@@ -37,18 +38,18 @@ function realizedDay(row: { paidAt: Date | null; date: Date }, timeZone: string)
 }
 
 /**
- * Monthly overview per account currency.
- * - Saldo atual (`cumulativeVariation`): realized balance from the ledger start through the end of the month.
+ * Shared monthly totals per account currency, used by the overview and the month forecast.
+ * - Saldo atual (`currentBalance`): realized balance from the ledger start through the end of the month.
  *   Only paid bank-account movements count; an invoice payment (bank → card TRANSFER) is the outflow.
  * - Previsto (`projectedBalance`): saldo atual − unpaid recurring bills of the month − unpaid card invoices due in the month.
  * - Card purchases are informational until their invoice is paid; they are never counted as outflows.
  */
-export async function getDashboardOverviewV1(
-  query: DashboardOverviewV1Query,
+export async function loadRealizedMonthTotalsV1(
   householdId: string,
-): Promise<DashboardOverviewV1Response> {
-  const timeZone = query.timeZone ?? 'UTC';
-  const bounds = monthDayBounds(query.month);
+  month: string,
+  timeZone: string,
+): Promise<CurrencyMonthTotals[]> {
+  const bounds = monthDayBounds(month);
   const [accounts, rows, invoices, recurring] = await Promise.all([
     prisma.account.findMany({ where: { householdId }, select: { currency: true } }),
     prisma.transaction.findMany({
@@ -158,7 +159,14 @@ export async function getDashboardOverviewV1(
     ...openInvoicesDue.keys(),
   ])].sort((left, right) => left.localeCompare(right));
 
-  const totals = summarizeDashboardMonth({ bounds, currencies, entries, pendingRecurring, openInvoicesDue });
+  return summarizeDashboardMonth({ bounds, currencies, entries, pendingRecurring, openInvoicesDue });
+}
+
+export async function getDashboardOverviewV1(
+  query: DashboardOverviewV1Query,
+  householdId: string,
+): Promise<DashboardOverviewV1Response> {
+  const totals = await loadRealizedMonthTotalsV1(householdId, query.month, query.timeZone ?? 'UTC');
   return {
     month: query.month,
     byCurrency: totals.map((total) => ({

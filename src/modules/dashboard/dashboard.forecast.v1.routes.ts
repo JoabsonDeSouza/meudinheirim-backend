@@ -22,7 +22,7 @@ export async function dashboardForecastV1Routes(app: FastifyInstance): Promise<v
 
   app.get('/month-forecast', {
     schema: {
-      description: 'Estimate what is left at month end per currency: available balance minus pending recurring occurrences, unpaid card invoices due by month end, and the remaining variable spend projected from the last 3 full months. Estimate, not a bank statement.',
+      description: 'Projected month-end balance (previsto) per currency, using the same rule and numbers as GET /v1/dashboard/overview. currentBalance (saldo atual) is the realized balance through month end: paid bank-account movements, with card invoice payments as outflows and card purchases informational until their invoice is paid. projectedBalance = currentBalance − pendingRecurring (unpaid recurring bills of the month) − openInvoices (unpaid card invoices due in the month). Pending items are not carried to the next month. availableBalance equals currentBalance and projectedLeftover equals projectedBalance (compatibility names). variableRemaining is informational and is not subtracted. Pass the same timeZone as the overview. Estimate, not a bank statement.',
       tags: ['Dashboard'],
       security: [{ bearerAuth: [] }],
       querystring: {
@@ -31,7 +31,8 @@ export async function dashboardForecastV1Routes(app: FastifyInstance): Promise<v
         properties: {
           householdId: { type: 'string', format: 'uuid' },
           month: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
-          asOf: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          asOf: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Date used only for the informational variableRemaining.' },
+          timeZone: { type: 'string', minLength: 1, maxLength: 64, description: 'IANA time zone used to date paid movements by payment day; defaults to UTC. Use the same value as the overview.' },
         },
         additionalProperties: false,
       },
@@ -45,14 +46,17 @@ export async function dashboardForecastV1Routes(app: FastifyInstance): Promise<v
               type: 'array',
               items: {
                 type: 'object',
-                required: ['currency', 'availableBalance', 'pendingRecurring', 'openInvoices', 'variableRemaining', 'projectedLeftover'],
+                required: ['currency', 'availableBalance', 'currentBalance', 'pendingRecurring', 'openInvoices', 'cardPurchases', 'variableRemaining', 'projectedBalance', 'projectedLeftover'],
                 properties: {
                   currency: { type: 'string', enum: ['BRL', 'USD'] },
-                  availableBalance: moneySchema,
+                  availableBalance: { ...moneySchema, description: 'Compatibility name; equals currentBalance.' },
+                  currentBalance: { ...moneySchema, description: 'Saldo atual: realized balance through month end, same as overview cumulativeVariation.' },
                   pendingRecurring: moneySchema,
-                  openInvoices: moneySchema,
-                  variableRemaining: moneySchema,
-                  projectedLeftover: moneySchema,
+                  openInvoices: { ...moneySchema, description: 'Unpaid card invoices due in the month; same as overview openInvoicesDue.' },
+                  cardPurchases: { ...moneySchema, description: 'Informational: card purchases whose invoice is not paid yet.' },
+                  variableRemaining: { ...moneySchema, description: 'Informational only; not subtracted from projectedBalance.' },
+                  projectedBalance: { ...moneySchema, description: 'Previsto: currentBalance − pendingRecurring − openInvoices.' },
+                  projectedLeftover: { ...moneySchema, description: 'Compatibility name; equals projectedBalance.' },
                 },
                 additionalProperties: false,
               },

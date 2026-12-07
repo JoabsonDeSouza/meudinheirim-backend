@@ -3,7 +3,7 @@ import { TransactionType } from '../../generated/prisma/enums.js';
 import { BadRequestError } from '../../shared/errors/index.js';
 import { decimalToMinorUnits, type Currency } from '../../shared/money/index.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { listRecurringOccurrencesV1 } from '../recurring-transactions/recurring.v1.service.js';
+import { loadRealizedMonthTotalsV1 } from './dashboard.v1.service.js';
 import type {
   DashboardMonthForecastV1Query,
   DashboardSpendingPaceV1Query,
@@ -28,10 +28,16 @@ export interface MonthForecastV1Response {
   readonly asOf: string;
   readonly byCurrency: ReadonlyArray<{
     readonly currency: Currency;
+    /** Same value as currentBalance (saldo atual, realized). Kept for compatibility. */
     readonly availableBalance: MoneyV1;
+    readonly currentBalance: MoneyV1;
     readonly pendingRecurring: MoneyV1;
     readonly openInvoices: MoneyV1;
+    readonly cardPurchases: MoneyV1;
+    /** Informational only: not subtracted from projectedBalance. */
     readonly variableRemaining: MoneyV1;
+    readonly projectedBalance: MoneyV1;
+    /** Same value as projectedBalance (previsto). Kept for compatibility. */
     readonly projectedLeftover: MoneyV1;
   }>;
 }
@@ -85,36 +91,28 @@ function sortedCurrencies(...maps: Array<Map<Currency, unknown>>): Currency[] {
 }
 
 /**
- * Projected leftover for the month, per currency.
+ * Month forecast per currency. Same rule and same numbers as GET /v1/dashboard/overview:
  *
- * leftover = availableBalance (non-credit active accounts)
- *          - pendingRecurring   (fixed/variable occurrences of the month not yet paid)
- *          - openInvoices       (unpaid card invoices due up to the end of the month)
- *          - variableRemaining  (max(0, avg of last 3 full months of bank-account expenses - spent so far))
+ * currentBalance   = realized balance through month end (paid bank movements; card invoice payments are outflows)
+ * projectedBalance = currentBalance − pendingRecurring (unpaid recurring bills of the month)
+ *                                  − openInvoices     (unpaid card invoices due in the month)
  *
- * Card purchases are NOT subtracted separately: they already sit inside the invoice total.
- * Transfers (including invoice payments) are excluded from variable spend.
+ * Card purchases are informational until their invoice is paid. Pending items are not carried to the next month.
+ * variableRemaining is informational (max(0, avg of last 3 full months of bank expenses − spent up to asOf)); it is not subtracted.
  */
 export async function getMonthForecastV1(
   query: DashboardMonthForecastV1Query,
   householdId: string,
 ): Promise<MonthForecastV1Response> {
+  const timeZone = query.timeZone ?? 'UTC';
   const { start, endExclusive, lastDay } = parseMonth(query.month);
   const requestedAsOf = new Date(`${query.asOf ?? new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
   const asOfDate = requestedAsOf < start ? start : requestedAsOf > lastDay ? lastDay : requestedAsOf;
   const asOfEndExclusive = new Date(asOfDate.getTime() + DAY_MS);
   const windowStart = parseMonth(shiftMonth(query.month, -3)).start;
 
-  const [accounts, recurring, invoices, bankExpenses] = await Promise.all([
-    prisma.account.findMany({
-      where: { householdId, isActive: true, type: { not: 'CREDIT' } },
-      select: { currency: true, availableBalance: true },
-    }),
-    listRecurringOccurrencesV1(householdId, civil(start), civil(lastDay)),
-    prisma.creditCardInvoice.findMany({
-      where: { householdId, dueDate: { lt: endExclusive } },
-      include: { payments: { where: { refundedAt: null }, select: { amount: true } } },
-    }),
+  const [totals, bankExpenses] = await Promise.all([
+    loadRealizedMonthTotalsV1(householdId, query.month, timeZone),
     prisma.transaction.findMany({
       where: {
         householdId,
@@ -128,25 +126,6 @@ export async function getMonthForecastV1(
     }),
   ]);
 
-  const available = new Map<Currency, Prisma.Decimal>();
-  for (const account of accounts) addToMap(available, supportedCurrency(account.currency), account.availableBalance);
-
-  const pendingRecurring = new Map<Currency, Prisma.Decimal>();
-  for (const entry of recurring.totalsByCurrency) {
-    const currency = supportedCurrency(String(entry.currency));
-    // remainingMinorUnits is already in minor units; convert back to a decimal amount for uniform rounding.
-    const remaining = new Prisma.Decimal(Number(entry.remainingMinorUnits)).div(100);
-    addToMap(pendingRecurring, currency, remaining);
-  }
-
-  const openInvoices = new Map<Currency, Prisma.Decimal>();
-  for (const invoice of invoices) {
-    const currency = supportedCurrency(invoice.currency);
-    const paid = invoice.payments.reduce((sum, payment) => sum.add(payment.amount), ZERO);
-    const outstanding = invoice.totalAmount.sub(paid);
-    if (outstanding.greaterThan(ZERO)) addToMap(openInvoices, currency, outstanding);
-  }
-
   const threeMonthsTotal = new Map<Currency, Prisma.Decimal>();
   const spentSoFar = new Map<Currency, Prisma.Decimal>();
   for (const expense of bankExpenses) {
@@ -157,21 +136,20 @@ export async function getMonthForecastV1(
     if (expense.date >= start && expense.date < asOfEndExclusive) addToMap(spentSoFar, currency, amount);
   }
 
-  const currencies = sortedCurrencies(available, pendingRecurring, openInvoices, threeMonthsTotal, spentSoFar);
-  const byCurrency = currencies.map((currency) => {
+  const byCurrency = totals.map((total) => {
+    const currency = total.currency;
     const avg = (threeMonthsTotal.get(currency) ?? ZERO).div(3);
     const remainingVariable = Prisma.Decimal.max(ZERO, avg.sub(spentSoFar.get(currency) ?? ZERO));
-    const balance = available.get(currency) ?? ZERO;
-    const pending = pendingRecurring.get(currency) ?? ZERO;
-    const invoicesDue = openInvoices.get(currency) ?? ZERO;
-    const leftover = balance.sub(pending).sub(invoicesDue).sub(remainingVariable);
     return {
       currency,
-      availableBalance: money(balance, currency),
-      pendingRecurring: money(pending, currency),
-      openInvoices: money(invoicesDue, currency),
+      availableBalance: money(total.currentBalance, currency),
+      currentBalance: money(total.currentBalance, currency),
+      pendingRecurring: money(total.pendingRecurring, currency),
+      openInvoices: money(total.openInvoicesDue, currency),
+      cardPurchases: money(total.cardPurchases, currency),
       variableRemaining: money(remainingVariable, currency),
-      projectedLeftover: money(leftover, currency),
+      projectedBalance: money(total.projectedBalance, currency),
+      projectedLeftover: money(total.projectedBalance, currency),
     };
   });
 
