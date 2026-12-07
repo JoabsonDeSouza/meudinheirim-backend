@@ -27,6 +27,7 @@ import { prisma } from '../shared/db/prisma.js';
 import { executeRecurringTransaction } from '../modules/recurring-transactions/recurring-transactions.service.js';
 import { calculateNextRunDate } from '../modules/recurring-transactions/recurrence-date.js';
 import { countProcessedRecurringSlots } from '../modules/recurring-transactions/recurring-slot-count.js';
+import { hasRecordedOccurrence } from '../modules/recurring-transactions/recurring-occurrence-marker.js';
 import { AppError } from '../shared/errors/index.js';
 
 /**
@@ -69,19 +70,18 @@ export async function processDueRecurringTransactions(now = new Date()): Promise
     for (const recurring of dueRecurring) {
       try {
         const dueDate = new Date(recurring.nextRunAt);
-        // REGRA DE NEGÓCIO: Idempotência - verificar se transação já existe
-        const existingTransaction = await prisma.transaction.findFirst({
-          where: {
-            householdId: recurring.householdId,
-            recurringTransactionId: recurring.id,
-            date: dueDate,
-          },
+        // REGRA DE NEGÓCIO: Idempotência pela ocorrência (vencimento), não pela data da transação:
+        // uma conta paga antes ou depois do vencimento é datada pelo dia do pagamento.
+        const alreadyRecorded = await hasRecordedOccurrence(prisma, {
+          recurringTransactionId: recurring.id,
+          householdId: recurring.householdId,
+          occurrenceDate: dueDate,
         });
 
-        if (existingTransaction) {
-          // Transaction already exists - skip (idempotent behavior)
+        if (alreadyRecorded) {
+          // Occurrence already recorded - skip (idempotent behavior)
           console.log(
-            `[CronJob] ⏭️  Skipping recurring ${recurring.id} - transaction already exists for ${dueDate.toISOString().split('T')[0]}`
+            `[CronJob] ⏭️  Skipping recurring ${recurring.id} - occurrence already recorded for ${dueDate.toISOString().split('T')[0]}`
           );
           skippedCount++;
           

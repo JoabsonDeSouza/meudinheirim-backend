@@ -582,6 +582,11 @@ export async function payRecurringOccurrenceV1(
   const targetAccount = await prisma.account.findFirst({ where: { id: targetAccountId, householdId, isActive: true } });
   if (!targetAccount) throw new NotFoundError('Active account');
   if (currency(targetAccount.currency) !== accountCurrency) throw new BadRequestError('Occurrence account currency must match the recurring schedule');
+  // A bank payment is dated by the day it happens, in the schedule's time zone. The due date stays on
+  // recurring_occurrences and drives pending/overdue status. A card charge keeps the due date as its date:
+  // the card cycle is decided by that date.
+  const paymentInstant = new Date();
+  const datedByPayment = targetAccount.type !== AccountType.CREDIT;
   if (existingTransaction) {
     let updated: Awaited<ReturnType<typeof updateTransactionV1>>;
     try {
@@ -594,6 +599,7 @@ export async function payRecurringOccurrenceV1(
           expectedVersion: existingTransaction.version,
           ...(targetAccountId !== existingTransaction.accountId ? { accountId: targetAccountId } : {}),
           amount: input.amount,
+          ...(datedByPayment ? { occurredAt: paymentInstant.toISOString(), timeZone: rule.timeZone } : {}),
           paid: true,
         }),
         { allowOccurrenceAccountChange: true },
@@ -613,13 +619,14 @@ export async function payRecurringOccurrenceV1(
       amount: input.amount,
       categoryCode: rule.categoryName,
       accountId: targetAccountId,
-      occurredAt: `${occurrenceDate}T00:00:00.000Z`,
+      // Card: noon UTC of the due date keeps the same civil day in any time zone (midnight UTC falls on the previous day in UTC-x zones).
+      occurredAt: datedByPayment ? paymentInstant.toISOString() : `${occurrenceDate}T12:00:00.000Z`,
       timeZone: rule.timeZone,
       paid: true,
     }),
     householdId,
     userId,
-    { recurringTransactionId: recurringId, occurrenceDate: paidDate },
+    { recurringTransactionId: recurringId, occurrenceDate: paidDate, ...(datedByPayment ? { transactionDate: 'PAYMENT' as const } : {}) },
   );
   const paidAt = await prisma.transaction.findUniqueOrThrow({ where: { id: created.id }, select: { paidAt: true } });
   return { recurringTransactionId: recurringId, date: occurrenceDate, transactionId: created.id, accountId: created.accountId!, status: 'PAID', paidAt: paidAt.paidAt?.toISOString() ?? null, amount: input.amount, replayed: false };

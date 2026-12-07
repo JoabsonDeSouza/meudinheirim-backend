@@ -10,6 +10,7 @@ import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/cat
 import { updateBalanceForNormalTransaction, recalculateCreditCardLimit } from '../../shared/services/balance.service.js';
 import { calculateNextRunDate } from './recurrence-date.js';
 import { countProcessedRecurringSlots } from './recurring-slot-count.js';
+import { hasRecordedOccurrence } from './recurring-occurrence-marker.js';
 import { currencySchema } from '../../shared/money/index.js';
 import { getOrCreateInvoiceForTransaction } from '../credit-cards/domain/invoice-cycle.js';
 import type {
@@ -116,16 +117,15 @@ export async function createRecurringTransaction(
 
   if (shouldProcessImmediately) {
     try {
-      // Verificar se já existe transação para hoje (idempotência)
-      const existingTransaction = await prisma.transaction.findFirst({
-        where: {
-          householdId,
-          recurringTransactionId: recurring.id,
-          date: today,
-        },
+      // Idempotência pela ocorrência de hoje (mesma chave usada por executeRecurringTransaction).
+      const todayOccurrence = new Date(`${today.toISOString().slice(0, 10)}T00:00:00.000Z`);
+      const alreadyRecorded = await hasRecordedOccurrence(prisma, {
+        recurringTransactionId: recurring.id,
+        householdId,
+        occurrenceDate: todayOccurrence,
       });
 
-      if (!existingTransaction) {
+      if (!alreadyRecorded) {
         // Processar imediatamente
         const isCreditCard = account.type === AccountType.CREDIT;
         const shouldCreateAsPaid = isCreditCard;
@@ -285,16 +285,15 @@ export async function updateRecurringTransaction(
 
   if (shouldProcessImmediately) {
     try {
-      // Verificar se já existe transação para hoje (idempotência)
-      const existingTransaction = await prisma.transaction.findFirst({
-        where: {
-          householdId,
-          recurringTransactionId: recurring.id,
-          date: today,
-        },
+      // Idempotência pela ocorrência de hoje (mesma chave usada por executeRecurringTransaction).
+      const todayOccurrence = new Date(`${today.toISOString().slice(0, 10)}T00:00:00.000Z`);
+      const alreadyRecorded = await hasRecordedOccurrence(prisma, {
+        recurringTransactionId: recurring.id,
+        householdId,
+        occurrenceDate: todayOccurrence,
       });
 
-      if (!existingTransaction) {
+      if (!alreadyRecorded) {
         // Processar imediatamente
         const isCreditCard = recurring.account.type === AccountType.CREDIT;
         const shouldCreateAsPaid = isCreditCard;
