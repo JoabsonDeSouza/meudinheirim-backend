@@ -362,4 +362,124 @@ describe('V1 transaction plans', () => {
     expect(await prisma.creditCardInvoice.count({ where: { cardAccountId: rollbackCardAccountId, periodStart: new Date('2027-01-10T00:00:00.000Z') } })).toBe(0);
     expect(await prisma.creditCardInvoice.findUnique({ where: { id: preexistingInvoice.id } })).not.toBeNull();
   });
+
+  it('PER_INSTALLMENT: 6 × R$ 50,00 returns a R$ 300,00 total, each installment is R$ 50,00, and each billing cycle invoice holds its installment', async () => {
+    const cardId = await createPlanTestCard('per-installment card');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/transactions/plans',
+      headers: { authorization: 'Bearer transaction-plan-owner' },
+      payload: payload('b1111111-2222-4333-8444-000000000001', {
+        accountId: cardId,
+        totalAmount: { minorUnits: 5000, currency: 'BRL' },
+        occurredAt: '2026-01-31T12:00:00.000Z',
+        plan: { type: 'INSTALLMENTS', count: 6, amountMode: 'PER_INSTALLMENT' },
+      }),
+    });
+    expect(response.statusCode, JSON.stringify(response.json())).toBe(201);
+    const body = response.json() as {
+      totalAmount: { minorUnits: number; currency: string };
+      installmentCount: number;
+      items: Array<{ amount: { minorUnits: number }; installmentId: string; installmentTotalAmount: { minorUnits: number }; invoiceId: string | null; occurredAt: string }>;
+    };
+    expect(body.installmentCount).toBe(6);
+    expect(body.totalAmount).toEqual({ minorUnits: 30000, currency: 'BRL' });
+    expect(body.items.map((item) => item.amount.minorUnits)).toEqual(Array<number>(6).fill(5000));
+    expect(body.items.reduce((sum, item) => sum + item.amount.minorUnits, 0)).toBe(30000);
+    expect(body.items.every((item) => item.installmentTotalAmount.minorUnits === 30000)).toBe(true);
+    expect(body.items.map((item) => localDate(item.occurredAt, 'America/Sao_Paulo'))).toEqual(['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31', '2026-06-30']);
+
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    const persisted = await prisma.transaction.findMany({ where: { installmentId: body.items[0]!.installmentId } });
+    expect(persisted).toHaveLength(6);
+    expect(persisted.every((item) => item.installmentTotalAmount?.toFixed(2) === '300.00')).toBe(true);
+
+    const invoiceIds = body.items.map((item) => item.invoiceId);
+    expect(invoiceIds.every((id) => id !== null)).toBe(true);
+    expect(new Set(invoiceIds).size).toBe(6);
+    const invoices = await prisma.creditCardInvoice.findMany({ where: { id: { in: invoiceIds as string[] } } });
+    expect(invoices.every((invoice) => invoice.totalAmount.toFixed(2) === '50.00')).toBe(true);
+    const invoiceSum = invoices.reduce((sum, invoice) => sum + Number(invoice.totalAmount), 0);
+    expect(invoiceSum.toFixed(2)).toBe('300.00');
+  });
+
+  it('PER_INSTALLMENT: a plan that crosses the year end keeps each installment in its own cycle with the same amount', async () => {
+    const cardId = await createPlanTestCard('per-installment year-end card');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/transactions/plans',
+      headers: { authorization: 'Bearer transaction-plan-owner' },
+      payload: payload('b1111111-2222-4333-8444-000000000002', {
+        accountId: cardId,
+        totalAmount: { minorUnits: 10000, currency: 'BRL' },
+        occurredAt: '2026-11-30T12:00:00.000Z',
+        plan: { type: 'INSTALLMENTS', count: 3, amountMode: 'PER_INSTALLMENT' },
+      }),
+    });
+    expect(response.statusCode, JSON.stringify(response.json())).toBe(201);
+    const body = response.json() as {
+      totalAmount: { minorUnits: number };
+      items: Array<{ amount: { minorUnits: number }; occurredAt: string; invoiceId: string | null }>;
+    };
+    expect(body.totalAmount.minorUnits).toBe(30000);
+    expect(body.items.map((item) => localDate(item.occurredAt, 'America/Sao_Paulo'))).toEqual(['2026-11-30', '2026-12-30', '2027-01-30']);
+    expect(body.items.map((item) => item.amount.minorUnits)).toEqual([10000, 10000, 10000]);
+    expect(new Set(body.items.map((item) => item.invoiceId)).size).toBe(3);
+
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    const invoices = await prisma.creditCardInvoice.findMany({ where: { id: { in: body.items.map((item) => item.invoiceId as string) } } });
+    expect(invoices.map((invoice) => invoice.totalAmount.toFixed(2))).toEqual(Array<string>(3).fill('100.00'));
+  });
+
+  it('PER_INSTALLMENT: replaying the same request returns the same plan, and reusing the id with TOTAL is a conflict', async () => {
+    const cardId = await createPlanTestCard('per-installment replay card');
+    const body = payload('b1111111-2222-4333-8444-000000000003', {
+      accountId: cardId,
+      totalAmount: { minorUnits: 2500, currency: 'BRL' },
+      occurredAt: '2026-03-05T12:00:00.000Z',
+      plan: { type: 'INSTALLMENTS', count: 2, amountMode: 'PER_INSTALLMENT' },
+    });
+    const first = await app.inject({ method: 'POST', url: '/v1/transactions/plans', headers: { authorization: 'Bearer transaction-plan-owner' }, payload: body });
+    expect(first.statusCode, JSON.stringify(first.json())).toBe(201);
+    const installmentId = (first.json() as { installmentId: string }).installmentId;
+
+    const replay = await app.inject({ method: 'POST', url: '/v1/transactions/plans', headers: { authorization: 'Bearer transaction-plan-owner' }, payload: body });
+    expect(replay.statusCode).toBe(201);
+    expect((replay.json() as { installmentId: string; totalAmount: { minorUnits: number } }).installmentId).toBe(installmentId);
+    expect((replay.json() as { totalAmount: { minorUnits: number } }).totalAmount.minorUnits).toBe(5000);
+
+    const conflict = await app.inject({
+      method: 'POST',
+      url: '/v1/transactions/plans',
+      headers: { authorization: 'Bearer transaction-plan-owner' },
+      payload: { ...body, plan: { type: 'INSTALLMENTS', count: 2, amountMode: 'TOTAL' } },
+    });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error.code).toBe('IDEMPOTENCY_CONFLICT');
+
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    expect(await prisma.transaction.count({ where: { installmentId } })).toBe(2);
+  });
+
+  it('PER_INSTALLMENT: rejects unknown modes, recurring plans with a mode, zero values and totals beyond a safe integer', async () => {
+    const cardId = await createPlanTestCard('per-installment rejection card');
+    const cases: Array<{ id: string; overrides: Record<string, unknown> }> = [
+      { id: 'b1111111-2222-4333-8444-000000000011', overrides: { plan: { type: 'INSTALLMENTS', count: 2, amountMode: 'MONTHLY' } } },
+      { id: 'b1111111-2222-4333-8444-000000000012', overrides: { plan: { type: 'RECURRING_MONTHLY', amountMode: 'PER_INSTALLMENT' } } },
+      { id: 'b1111111-2222-4333-8444-000000000013', overrides: { totalAmount: { minorUnits: 0, currency: 'BRL' }, plan: { type: 'INSTALLMENTS', count: 2, amountMode: 'PER_INSTALLMENT' } } },
+      { id: 'b1111111-2222-4333-8444-000000000014', overrides: { totalAmount: { minorUnits: Math.floor(Number.MAX_SAFE_INTEGER / 3) + 1, currency: 'BRL' }, plan: { type: 'INSTALLMENTS', count: 3, amountMode: 'PER_INSTALLMENT' } } },
+    ];
+    for (const testCase of cases) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/v1/transactions/plans',
+        headers: { authorization: 'Bearer transaction-plan-owner' },
+        payload: payload(testCase.id, { accountId: cardId, ...testCase.overrides }),
+      });
+      expect(response.statusCode, `${testCase.id}: ${JSON.stringify(response.json())}`).toBe(400);
+    }
+
+    const { prisma } = await import('../../src/shared/db/prisma.js');
+    expect(await prisma.transaction.count({ where: { accountId: cardId } })).toBe(0);
+  });
 });

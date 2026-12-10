@@ -191,7 +191,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
 
   app.post('/plans', {
     schema: {
-      description: 'Create a monthly credit-card installment plan or a monthly continuous recurring expense; the first occurrence is created atomically. invoiceCycle applies only to the first installment and is rejected for recurring plans.',
+      description: 'Create a monthly credit-card installment plan or a monthly continuous recurring expense; the first occurrence is created atomically. invoiceCycle applies only to the first installment and is rejected for recurring plans. plan.amountMode (INSTALLMENTS only) selects whether totalAmount is the purchase total (TOTAL, default) or the value of each installment (PER_INSTALLMENT); the 201 response totalAmount is always the resulting total.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       body: {
@@ -215,6 +215,7 @@ export async function transactionV1Routes(app: FastifyInstance): Promise<void> {
             properties: {
               type: { type: 'string', enum: ['INSTALLMENTS', 'RECURRING_MONTHLY'] },
               count: { type: 'integer', minimum: 2, maximum: 24 },
+              amountMode: { type: 'string', enum: ['TOTAL', 'PER_INSTALLMENT'], description: 'INSTALLMENTS only; defaults to TOTAL. TOTAL: totalAmount is the purchase total, split with remainder cents on the first installments. PER_INSTALLMENT: totalAmount is the value of each installment; total = amount × count, with no rounding.' },
             },
             additionalProperties: false,
           },

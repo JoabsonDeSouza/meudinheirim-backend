@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
 import { createTransactionPlanV1Schema } from '../../src/modules/transactions/transaction-plans.v1.schema.js';
-import { calculateMonthlyInstallmentDates, instantAtCivilDateLike, splitTotalIntoInstallments } from '../../src/modules/transactions/transaction-plan.js';
+import { calculateMonthlyInstallmentDates, instantAtCivilDateLike, repeatInstallmentAmount, splitTotalIntoInstallments } from '../../src/modules/transactions/transaction-plan.js';
+
+describe('per-installment amount math', () => {
+  it('repeats the exact installment amount and the total is amount × count, with no remainder', () => {
+    expect(repeatInstallmentAmount(5000, 6)).toEqual({ total: 30000, amounts: [5000, 5000, 5000, 5000, 5000, 5000] });
+    expect(repeatInstallmentAmount(1, 24)).toEqual({ total: 24, amounts: Array<number>(24).fill(1) });
+  });
+
+  it('rejects non-positive, non-integer, out-of-range counts and totals that are not safe integers', () => {
+    expect(() => repeatInstallmentAmount(0, 2)).toThrow(RangeError);
+    expect(() => repeatInstallmentAmount(-5, 2)).toThrow(RangeError);
+    expect(() => repeatInstallmentAmount(1.5, 2)).toThrow(RangeError);
+    expect(() => repeatInstallmentAmount(100, 1)).toThrow(RangeError);
+    expect(() => repeatInstallmentAmount(100, 25)).toThrow(RangeError);
+    expect(() => repeatInstallmentAmount(Math.floor(Number.MAX_SAFE_INTEGER / 3) + 1, 3)).toThrow(RangeError);
+  });
+});
 
 const validPlan = {
   clientMutationId: 'a0123456-789b-4cde-8f01-23456789abcd',

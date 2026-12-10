@@ -14,7 +14,12 @@ const timeZoneSchema = z.string().min(1).max(64).refine((value) => {
 }, 'timeZone must be a valid IANA time zone');
 
 export const transactionPlanV1InputSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('INSTALLMENTS'), count: z.number().int().min(2).max(24) }).strict(),
+  z.object({
+    type: z.literal('INSTALLMENTS'),
+    count: z.number().int().min(2).max(24),
+    /** TOTAL: totalAmount is the whole purchase (default). PER_INSTALLMENT: totalAmount is the value of one installment. */
+    amountMode: z.enum(['TOTAL', 'PER_INSTALLMENT']).default('TOTAL'),
+  }).strict(),
   z.object({ type: z.literal('RECURRING_MONTHLY') }).strict(),
 ]);
 
@@ -46,11 +51,18 @@ export const createTransactionPlanV1Schema = z.object({
       message: 'Credit-card installments support expenses only',
     });
   }
-  if (input.plan.type === 'INSTALLMENTS' && input.totalAmount.minorUnits < input.plan.count) {
+  if (input.plan.type === 'INSTALLMENTS' && input.plan.amountMode === 'TOTAL' && input.totalAmount.minorUnits < input.plan.count) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['totalAmount', 'minorUnits'],
       message: 'Total amount must cover at least one minor unit per installment',
+    });
+  }
+  if (input.plan.type === 'INSTALLMENTS' && input.plan.amountMode === 'PER_INSTALLMENT' && !Number.isSafeInteger(input.totalAmount.minorUnits * input.plan.count)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['totalAmount', 'minorUnits'],
+      message: 'Installment amount multiplied by the installment count must be a safe integer in minor units',
     });
   }
 });

@@ -70,6 +70,21 @@ export function splitTotalIntoInstallments(totalMinorUnits: number, installmentC
   return Array.from({ length: installmentCount }, (_, index) => base + (index < remainder ? 1 : 0));
 }
 
+/** Per-installment mode: every installment repeats the same exact amount; the total is amount × count. */
+export function repeatInstallmentAmount(installmentMinorUnits: number, installmentCount: number): { total: number; amounts: number[] } {
+  if (!Number.isSafeInteger(installmentMinorUnits) || installmentMinorUnits <= 0) {
+    throw new RangeError('Installment amount must be a positive safe integer in minor units');
+  }
+  if (!Number.isInteger(installmentCount) || installmentCount < 2 || installmentCount > 24) {
+    throw new RangeError('Installment count must be between 2 and 24');
+  }
+  const total = installmentMinorUnits * installmentCount;
+  if (!Number.isSafeInteger(total)) {
+    throw new RangeError('Installment amount × count must be a safe integer in minor units');
+  }
+  return { total, amounts: Array.from({ length: installmentCount }, () => installmentMinorUnits) };
+}
+
 /** Returns the purchase date followed by monthly dates using the original day anchor. */
 export function calculateMonthlyInstallmentDates(startDate: Date, installmentCount: number): Date[] {
   if (!Number.isInteger(installmentCount) || installmentCount < 2 || installmentCount > 24) {

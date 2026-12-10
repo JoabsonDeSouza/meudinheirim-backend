@@ -7,7 +7,7 @@ import { civilDateStringAtInstant } from '../credit-cards/domain/billing-cycle.j
 import { appendSyncChange, findMutationReplay, payloadHash, saveMutationReceipt } from '../../shared/sync/idempotency.js';
 import { createRecurringManagedV1WithTx } from '../recurring-transactions/recurring.v1.service.js';
 import { minorUnitsToDecimal } from '../../shared/money/index.js';
-import { calculateMonthlyInstallmentDates, instantAtCivilDateLike, splitTotalIntoInstallments } from './transaction-plan.js';
+import { calculateMonthlyInstallmentDates, instantAtCivilDateLike, repeatInstallmentAmount, splitTotalIntoInstallments } from './transaction-plan.js';
 import { createTransactionV1WithTx } from './transactions.v1.service.js';
 import type { CreateTransactionV1Input } from './transactions.v1.schema.js';
 import { transactionPlanV1ResponseSchema, type CreateTransactionPlanV1Input, type TransactionPlanV1Response } from './transaction-plans.v1.schema.js';
@@ -73,7 +73,13 @@ export async function createTransactionPlanV1(
       const firstDate = civilDateStringAtInstant(input.occurredAt, input.timeZone);
       const startDate = new Date(`${firstDate}T00:00:00.000Z`);
       const dates = calculateMonthlyInstallmentDates(startDate, input.plan.count);
-      const amounts = splitTotalIntoInstallments(input.totalAmount.minorUnits, input.plan.count);
+      // TOTAL: totalAmount is the purchase total, split with the remainder cents on the first installments.
+      // PER_INSTALLMENT: totalAmount is one installment; every installment repeats it exactly, total = amount × count.
+      const perInstallment = input.plan.amountMode === 'PER_INSTALLMENT';
+      const { total: totalMinorUnits, amounts } = perInstallment
+        ? repeatInstallmentAmount(input.totalAmount.minorUnits, input.plan.count)
+        : { total: input.totalAmount.minorUnits, amounts: splitTotalIntoInstallments(input.totalAmount.minorUnits, input.plan.count) };
+      const totalAmount = { minorUnits: totalMinorUnits, currency: input.totalAmount.currency };
       const installmentId = randomUUID();
       const items = [];
 
@@ -83,7 +89,7 @@ export async function createTransactionPlanV1(
           installmentId,
           installmentNumber: index + 1,
           totalInstallments: dates.length,
-          installmentTotalAmount: minorUnitsToDecimal(input.totalAmount),
+          installmentTotalAmount: minorUnitsToDecimal(totalAmount),
         });
         items.push({ ...transaction, installmentId, installmentNumber: index + 1, totalInstallments: dates.length });
       }
@@ -91,7 +97,7 @@ export async function createTransactionPlanV1(
       const result = transactionPlanV1ResponseSchema.safeParse({
         type: 'INSTALLMENTS',
         installmentId,
-        totalAmount: input.totalAmount,
+        totalAmount,
         installmentCount: input.plan.count,
         items,
       });
