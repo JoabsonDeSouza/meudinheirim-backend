@@ -38,6 +38,7 @@ import { dashboardV1Routes } from './modules/dashboard/dashboard.v1.routes.js';
 import { dashboardForecastV1Routes } from './modules/dashboard/dashboard.forecast.v1.routes.js';
 import { shortcutTokenManagementRoutes } from './modules/shortcut-tokens/shortcut-tokens.routes.js';
 import { shortcutTransactionRoutes } from './modules/shortcut-tokens/shortcut-transactions.routes.js';
+import { mcpTransactionRoutes } from './modules/mcp-transactions/mcp-transactions.routes.js';
 import { creditCardInvoiceV1Routes } from './modules/credit-cards/invoices.v1.routes.js';
 import { insightsV1Routes } from './modules/analytics/insights/insights.v1.routes.js';
 
@@ -474,6 +475,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(dashboardForecastV1Routes, { prefix: '/v1/dashboard' });
   await app.register(shortcutTokenManagementRoutes, { prefix: '/v1/shortcut-tokens' });
   await app.register(shortcutTransactionRoutes, { prefix: '/v1/shortcut' });
+  await app.register(mcpTransactionRoutes, { prefix: '/mcp' });
   await app.register(insightsV1Routes, { prefix: '/v1/insights' });
 
   return app;
