@@ -42,7 +42,9 @@ export enum CategoryName {
   SALES = 'SALES',
   RENTAL_INCOME = 'RENTAL_INCOME',
   OTHER_INCOME = 'OTHER_INCOME',
-  
+  // Reserved for invoice credits (POST /v1/credit-cards/invoices/:id/credits). Not offered by getCategoriesByType, so generic create/edit refuse it.
+  INVOICE_CREDIT = 'INVOICE_CREDIT',
+
   // Expense categories
   FOOD = 'FOOD',
   TRANSPORTATION = 'TRANSPORTATION',
@@ -84,6 +86,7 @@ export const CATEGORY_NAME_DISPLAY: Record<CategoryName, string> = {
   [CategoryName.SALES]: 'Vendas',
   [CategoryName.RENTAL_INCOME]: 'Aluguel',
   [CategoryName.OTHER_INCOME]: 'Outras Receitas',
+  [CategoryName.INVOICE_CREDIT]: 'Crédito de fatura',
   [CategoryName.FOOD]: 'Alimentação',
   [CategoryName.TRANSPORTATION]: 'Transporte',
   [CategoryName.HOUSING]: 'Moradia',

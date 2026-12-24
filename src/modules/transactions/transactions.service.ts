@@ -17,6 +17,7 @@ import { executeRecurringTransaction } from '../recurring-transactions/recurring
 import { applyTransfer, applyAllocation, applyDeallocation, recalculateCreditCardLimit, updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import { currencySchema } from '../../shared/money/index.js';
 import { getOrCreateInvoiceForTransaction } from '../credit-cards/domain/invoice-cycle.js';
+import { InvoiceCreditImmutableError } from '../credit-cards/invoice-credit.v1.service.js';
 import type {
   CreateTransactionInput,
   UpdateTransactionInput,
@@ -745,6 +746,9 @@ export async function updateTransaction(
   if (!existingTransaction) {
     throw new NotFoundError('Transaction');
   }
+  if (existingTransaction.categoryName === CategoryName.INVOICE_CREDIT) {
+    throw new InvoiceCreditImmutableError();
+  }
 
   // Validate new account if provided (and different from current)
   if (input.accountId && input.accountId !== existingTransaction.accountId) {
@@ -1049,6 +1053,9 @@ export async function deleteTransaction(transactionId: string, householdId: stri
   if (!transaction) {
     throw new NotFoundError('Transaction');
   }
+  if (transaction.categoryName === CategoryName.INVOICE_CREDIT) {
+    throw new InvoiceCreditImmutableError();
+  }
 
   // Delete transaction and revert balance
   // For TRANSFER and ALLOCATION, use BalanceService to revert
@@ -1296,6 +1303,9 @@ export async function batchDeleteTransactions(input: BatchDeleteTransactionsInpu
 
   if (transactions.length === 0) {
     throw new NotFoundError('Transactions');
+  }
+  if (transactions.some((t) => t.categoryName === CategoryName.INVOICE_CREDIT)) {
+    throw new InvoiceCreditImmutableError();
   }
 
   // Calculate balance reversals per account (only for paid transactions)

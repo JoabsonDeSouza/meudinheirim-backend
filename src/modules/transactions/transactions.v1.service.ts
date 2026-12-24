@@ -3,7 +3,8 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import { InvoiceStatus, TransactionType } from '../../generated/prisma/enums.js';
 import { NotFoundError, BadRequestError, InstallmentGroupConflictError, OccurrenceAccountConflictError, RecurringOccurrenceExcludedError, VersionConflictError, InvoicePaidError } from '../../shared/errors/index.js';
 import { getCategoriesByType, CategoryType, AccountType } from '../../shared/enums/index.js';
-import type { CategoryName } from '../../shared/enums/index.js';
+import { CategoryName } from '../../shared/enums/index.js';
+import { InvoiceCreditImmutableError } from '../credit-cards/invoice-credit.v1.service.js';
 import { minorUnitsToDecimal, decimalToMinorUnits, moneyDtoSchema, type Currency } from '../../shared/money/index.js';
 import { createPaginatedResponse, buildPaginationArgs } from '../../shared/utils/pagination.js';
 import { isCustomCategoryName, toCustomCategoryId, toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
@@ -465,6 +466,7 @@ export async function updateTransactionV1(
       include: { account: { select: { id: true, type: true, currency: true, closingDay: true, dueDay: true } } },
     });
     if (!existing || !existing.account) throw new NotFoundError('Transaction');
+    if (existing.categoryName === CategoryName.INVOICE_CREDIT) throw new InvoiceCreditImmutableError();
     const accountChangeRequested = input.accountId !== undefined && input.accountId !== existing.account.id;
     if (accountChangeRequested && (!options.allowOccurrenceAccountChange || !existing.recurringTransactionId || existing.paid)) {
       throw new BadRequestError('Only an unpaid recurring occurrence can be reassigned to another account');
@@ -620,6 +622,7 @@ export async function softDeleteTransactionV1WithTx(
       include: { account: { select: { id: true, type: true } } },
     });
     if (!existing || !existing.account) throw new NotFoundError('Transaction');
+    if (existing.categoryName === CategoryName.INVOICE_CREDIT) throw new InvoiceCreditImmutableError();
     if (existing.version !== expectedVersion) throw new VersionConflictError();
     await lockInvoiceLifecycle(tx, [existing.invoiceId]);
     if (existing.paid) {

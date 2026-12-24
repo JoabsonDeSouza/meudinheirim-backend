@@ -6,6 +6,8 @@ import { closeInvoiceSchema, invoiceIdParamsSchema, payInvoiceV1Schema, refundIn
 import { closeInvoiceV1, payInvoiceV1, refundInvoiceV1 } from './application/invoice-lifecycle.service.js';
 import { listCreditCardInvoicesV1 } from './invoices.v1.service.js';
 import { listEligibleInvoicesV1 } from './eligible-invoices.v1.service.js';
+import { createInvoiceCreditV1, deleteInvoiceCreditV1 } from './invoice-credit.v1.service.js';
+import { createInvoiceCreditV1Schema, deleteInvoiceCreditV1Schema, invoiceCreditDeleteParamsSchema, invoiceCreditParamsSchema } from './invoice-credit.v1.schema.js';
 import { timeZoneSchema } from '../transactions/transactions.v1.schema.js';
 
 const invoiceListQuerySchema = z.object({
@@ -101,6 +103,99 @@ export async function creditCardInvoiceV1Routes(app: FastifyInstance): Promise<v
     const authUser = getAuthUser(request);
     const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
     return reply.send(await payInvoiceV1(invoiceId, householdId, user.id, input));
+  });
+
+  const invoiceCreditResponseSchema = {
+    type: 'object',
+    required: ['credit', 'invoice', 'card'],
+    properties: {
+      credit: {
+        type: 'object', required: ['transactionId', 'amount', 'occurredAt', 'note'],
+        properties: {
+          transactionId: { type: 'string', format: 'uuid' },
+          amount: { type: 'object', required: ['minorUnits', 'currency'], properties: { minorUnits: { type: 'integer' }, currency: { type: 'string', enum: ['BRL', 'USD'] } }, additionalProperties: false },
+          occurredAt: { type: 'string', format: 'date-time' },
+          note: { type: ['string', 'null'] },
+        },
+        additionalProperties: false,
+      },
+      invoice: {
+        type: 'object', required: ['id', 'status', 'version', 'totalAmount', 'paidAmount', 'outstandingAmount'],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          status: { type: 'string', enum: ['OPEN', 'CLOSED', 'PAID'] },
+          version: { type: 'integer', minimum: 1 },
+          totalAmount: { type: 'object', required: ['minorUnits', 'currency'], properties: { minorUnits: { type: 'integer' }, currency: { type: 'string', enum: ['BRL', 'USD'] } }, additionalProperties: false },
+          paidAmount: { type: 'object', required: ['minorUnits', 'currency'], properties: { minorUnits: { type: 'integer' }, currency: { type: 'string', enum: ['BRL', 'USD'] } }, additionalProperties: false },
+          outstandingAmount: { type: 'object', required: ['minorUnits', 'currency'], properties: { minorUnits: { type: 'integer' }, currency: { type: 'string', enum: ['BRL', 'USD'] } }, additionalProperties: false },
+        },
+        additionalProperties: false,
+      },
+      card: {
+        type: 'object', required: ['availableLimit'],
+        properties: { availableLimit: { type: 'object', required: ['minorUnits', 'currency'], properties: { minorUnits: { type: 'integer' }, currency: { type: 'string', enum: ['BRL', 'USD'] } }, additionalProperties: false } },
+        additionalProperties: false,
+      },
+    },
+    additionalProperties: false,
+  };
+
+  app.post<{ Params: { invoiceId: string } }>('/invoices/:invoiceId/credits', {
+    schema: {
+      description: 'Record a credit (value in the household favour) on an OPEN invoice of a credit card. Lowers the invoice total and the card balance, and raises the available limit. Refused when the invoice is not OPEN or the credit exceeds the outstanding balance.',
+      tags: ['Credit Cards'], security: [{ bearerAuth: [] }],
+      params: { type: 'object', required: ['invoiceId'], properties: { invoiceId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
+      querystring: { type: 'object', properties: { householdId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
+      body: {
+        type: 'object', required: ['clientMutationId', 'expectedVersion', 'amount', 'timeZone'],
+        properties: {
+          clientMutationId: { type: 'string', format: 'uuid' },
+          expectedVersion: { type: 'integer', minimum: 1, description: 'Current invoice version' },
+          amount: { type: 'object', required: ['minorUnits', 'currency'], properties: { minorUnits: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, currency: { type: 'string', enum: ['BRL', 'USD'] } }, additionalProperties: false },
+          timeZone: { type: 'string', minLength: 1, maxLength: 64 },
+          occurredAt: { type: 'string', format: 'date-time' },
+          note: { type: 'string', maxLength: 1000 },
+        },
+        additionalProperties: false,
+      },
+      response: { 201: invoiceCreditResponseSchema },
+    },
+  }, async (request, reply) => {
+    const { invoiceId } = invoiceCreditParamsSchema.parse(request.params);
+    const { householdId: requestedHouseholdId } = lifecycleHouseholdQuerySchema.parse(request.query);
+    const input = createInvoiceCreditV1Schema.parse(request.body);
+    const householdId = requestedHouseholdId ?? await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+    const authUser = getAuthUser(request);
+    const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
+    return reply.status(201).send(await createInvoiceCreditV1(invoiceId, householdId, user.id, input));
+  });
+
+  app.delete<{ Params: { invoiceId: string; transactionId: string } }>('/invoices/:invoiceId/credits/:transactionId', {
+    schema: {
+      description: 'Reverse an invoice credit while its invoice is OPEN. Raises the invoice total and the card balance back, and recomputes the available limit.',
+      tags: ['Credit Cards'], security: [{ bearerAuth: [] }],
+      params: { type: 'object', required: ['invoiceId', 'transactionId'], properties: { invoiceId: { type: 'string', format: 'uuid' }, transactionId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
+      querystring: { type: 'object', properties: { householdId: { type: 'string', format: 'uuid' } }, additionalProperties: false },
+      body: {
+        type: 'object', required: ['clientMutationId', 'expectedVersion'],
+        properties: {
+          clientMutationId: { type: 'string', format: 'uuid' },
+          expectedVersion: { type: 'integer', minimum: 1, description: 'Current invoice version' },
+        },
+        additionalProperties: false,
+      },
+      response: { 200: invoiceCreditResponseSchema },
+    },
+  }, async (request, reply) => {
+    const { invoiceId, transactionId } = invoiceCreditDeleteParamsSchema.parse(request.params);
+    const { householdId: requestedHouseholdId } = lifecycleHouseholdQuerySchema.parse(request.query);
+    const input = deleteInvoiceCreditV1Schema.parse(request.body);
+    const householdId = requestedHouseholdId ?? await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+    const authUser = getAuthUser(request);
+    const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
+    return reply.send(await deleteInvoiceCreditV1(invoiceId, transactionId, householdId, user.id, input));
   });
 
   app.post<{ Params: { invoiceId: string } }>('/invoices/:invoiceId/refund', {
