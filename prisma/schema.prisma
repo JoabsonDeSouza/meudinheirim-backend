@@ -46,6 +46,7 @@ model User {
   transactionSplits        TransactionSplit[]
   syncMutations            SyncMutation[]
   shortcutTokens           ShortcutToken[]
+  profilePhoto             UserProfilePhoto?
 
   @@map("users")
 }
@@ -734,4 +735,19 @@ model ShortcutTokenEvent {
 
   @@index([tokenId, createdAt])
   @@map("shortcut_token_events")
+}
+
+/// Profile photo of a user, stored in Postgres. One row per user; a new upload replaces the previous one.
+/// Only JPEG is accepted, and the API enforces the size limit before the row is written.
+model UserProfilePhoto {
+  userId      String   @id @map("user_id") @db.Uuid
+  contentType String   @map("content_type") @db.VarChar(64)
+  data        Bytes
+  sizeBytes   Int      @map("size_bytes")
+  sha256      String   @db.VarChar(64)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profile_photos")
 }
