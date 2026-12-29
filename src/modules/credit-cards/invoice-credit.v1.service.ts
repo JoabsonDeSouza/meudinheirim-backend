@@ -65,7 +65,7 @@ async function loadInvoice(
  * Available limit by the same rule as the accounts list summary
  * (accounts.service.ts: per-invoice outstanding, clamped at zero, over OPEN and CLOSED invoices).
  */
-async function invoiceBasedAvailableLimit(tx: Prisma.TransactionClient, cardAccountId: string): Promise<Prisma.Decimal> {
+export async function invoiceBasedAvailableLimit(tx: Prisma.TransactionClient, cardAccountId: string): Promise<Prisma.Decimal> {
   const card = await tx.account.findUniqueOrThrow({
     where: { id: cardAccountId },
     select: { totalLimit: true, creditLimit: true },

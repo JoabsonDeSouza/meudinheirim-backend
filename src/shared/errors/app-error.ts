@@ -87,6 +87,18 @@ export class ValidationError extends AppError {
   }
 }
 
+/** 400 ITEM_INVALID: one item of a batch is invalid. `index` is its position in the list, starting at 0. */
+export class ItemInvalidError extends AppError {
+  public readonly index: number;
+
+  constructor(index: number, message: string = 'Item inválido') {
+    super(message, 400, 'ITEM_INVALID');
+    // AppError pins the prototype to AppError, so restore the subclass for instanceof checks.
+    Object.setPrototypeOf(this, ItemInvalidError.prototype);
+    this.index = index;
+  }
+}
+
 export class BadRequestError extends AppError {
   constructor(message: string = 'Bad request') {
     super(message, 400, 'BAD_REQUEST');

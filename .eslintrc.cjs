@@ -26,4 +26,24 @@ module.exports = {
     '@typescript-eslint/explicit-function-return-type': ['error', { allowExpressions: true, allowIIFEs: true, allowTypedFunctionExpressions: true, allowHigherOrderFunctions: true }],
     '@typescript-eslint/consistent-type-imports': ['error', { prefer: 'type-imports', fixStyle: 'inline-type-imports' }],
   },
+  overrides: [
+    {
+      // Only the adapters folder may import an AI provider SDK. Everything else depends on the port.
+      files: ['src/**/*.ts', 'tests/**/*.ts'],
+      excludedFiles: ['src/modules/transaction-extraction/adapters/**/*.ts'],
+      rules: {
+        'no-restricted-imports': [
+          'error',
+          {
+            patterns: [
+              {
+                group: ['@google/*'],
+                message: 'Provider SDKs are imported only under src/modules/transaction-extraction/adapters/. Depend on TransactionExtractionPort instead.',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ],
 };
