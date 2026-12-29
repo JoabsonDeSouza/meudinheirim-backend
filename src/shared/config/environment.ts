@@ -27,6 +27,9 @@ const envSchema = z.object({
   FIRST_RUN: z.coerce.boolean().optional(),
 
   ALLOWED_ORIGINS: z.string().optional(),
+
+  GEMINI_API_KEY: z.string().optional(),
+  TRANSACTION_EXTRACTION_MODEL: z.string().optional(),
 });
 
 export type Environment = z.infer<typeof envSchema>;
