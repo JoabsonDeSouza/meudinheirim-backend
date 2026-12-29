@@ -30,6 +30,8 @@ const envSchema = z.object({
 
   GEMINI_API_KEY: z.string().optional(),
   TRANSACTION_EXTRACTION_MODEL: z.string().optional(),
+  /** Feature flag of the extraction routes. Off by default: the routes answer 404 until the owner turns it on in Render. */
+  TRANSACTION_EXTRACTION_ENABLED: z.enum(['true', 'false']).default('false'),
 });
 
 export type Environment = z.infer<typeof envSchema>;

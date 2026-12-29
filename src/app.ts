@@ -41,6 +41,9 @@ import { shortcutTokenManagementRoutes } from './modules/shortcut-tokens/shortcu
 import { shortcutTransactionRoutes } from './modules/shortcut-tokens/shortcut-transactions.routes.js';
 import { creditCardInvoiceV1Routes } from './modules/credit-cards/invoices.v1.routes.js';
 import { insightsV1Routes } from './modules/analytics/insights/insights.v1.routes.js';
+import { transactionExtractionRoutes } from './modules/transaction-extraction/transaction-extraction.v1.routes.js';
+import { ExtractionQuota } from './modules/transaction-extraction/extraction-quota.js';
+import { createTransactionExtractionPort } from './shared/ai/create-transaction-extraction-port.js';
 
 /**
  * Build the Fastify application
@@ -477,6 +480,16 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(shortcutTokenManagementRoutes, { prefix: '/v1/shortcut-tokens' });
   await app.register(shortcutTransactionRoutes, { prefix: '/v1/shortcut' });
   await app.register(insightsV1Routes, { prefix: '/v1/insights' });
+  // Off unless TRANSACTION_EXTRACTION_ENABLED=true (owner sets it on Render). Without a provider key it answers 503.
+  await app.register(transactionExtractionRoutes, {
+    prefix: '/v1/transaction-extractions',
+    enabled: env.TRANSACTION_EXTRACTION_ENABLED === 'true',
+    port: createTransactionExtractionPort({
+      geminiApiKey: env.GEMINI_API_KEY,
+      geminiModel: env.TRANSACTION_EXTRACTION_MODEL,
+    }),
+    quota: new ExtractionQuota(),
+  });
 
   return app;
 }

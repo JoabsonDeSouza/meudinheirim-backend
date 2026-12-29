@@ -1,5 +1,5 @@
 import { ZodError } from 'zod';
-import { AppError, ValidationError } from './app-error.js';
+import { AppError, ItemInvalidError, ValidationError } from './app-error.js';
 
 export interface PublicErrorResponse {
   readonly success: false;
@@ -8,6 +8,7 @@ export interface PublicErrorResponse {
     readonly message: string;
     readonly requestId: string;
     readonly fieldErrors?: Record<string, string[]>;
+    readonly details?: { readonly index: number };
   };
 }
 
@@ -45,6 +46,7 @@ export function toPublicErrorResult(error: unknown, requestId = 'unknown'): Publ
           message: error.message,
           requestId,
           ...(error instanceof ValidationError ? { fieldErrors: error.details } : {}),
+          ...(error instanceof ItemInvalidError ? { details: { index: error.index } } : {}),
         },
       },
     };
